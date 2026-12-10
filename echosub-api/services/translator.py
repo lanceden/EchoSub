@@ -1,0 +1,373 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from abc import ABC, abstractmethod
+from typing import Any, Literal
+
+from opencc import OpenCC
+
+from config import Settings
+
+logger = logging.getLogger(__name__)
+
+_LANG_LABELS: dict[str, str] = {
+    "en": "English",
+    "zh-TW": "Traditional Chinese (Taiwan)",
+    "zh-Hant": "Traditional Chinese",
+    "zh-CN": "Simplified Chinese",
+    "zh": "Chinese",
+    "ja": "Japanese",
+    "ko": "Korean",
+}
+
+
+def _lang_label(code: str) -> str:
+    return _LANG_LABELS.get(code, code)
+
+
+def _should_convert_tw(target_lang: str) -> bool:
+    return target_lang.lower() in {"zh-tw", "zh-hant", "zh_tw", "zh_hant"}
+
+
+def _build_subtitle_prompt(
+    text: str,
+    *,
+    source_lang: str,
+    target_lang: str,
+    prev_text: str | None = None,
+    next_text: str | None = None,
+) -> str:
+    src = _lang_label(source_lang)
+    tgt = _lang_label(target_lang)
+
+    context_parts: list[str] = []
+    if prev_text:
+        context_parts.append(f"Previous line: {prev_text}")
+    if next_text:
+        context_parts.append(f"Next line: {next_text}")
+
+    if context_parts:
+        context_block = "\n".join(context_parts)
+        return (
+            f"Translate the target subtitle line from {src} into natural {tgt}. "
+            "Use the surrounding lines only for context. "
+            "Output ONLY the translation of the target line with no explanation or quotes.\n\n"
+            f"{context_block}\n"
+            f"Target line: {text}"
+        )
+
+    return (
+        f"Translate the following subtitle line from {src} into natural {tgt}. "
+        "Output ONLY the translation with no explanation or quotes.\n\n"
+        f"{text}"
+    )
+
+
+class TranslatorBackend(ABC):
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._cc = OpenCC(settings.opencc_config) if settings.opencc_config else None
+        self.status: Literal["idle", "loading", "ready", "error"] = "idle"
+        self.load_error: str | None = None
+
+    @property
+    @abstractmethod
+    def backend_name(self) -> str:
+        ...
+
+    @property
+    @abstractmethod
+    def model_name(self) -> str:
+        ...
+
+    async def load(self) -> None:
+        """在 FastAPI lifespan 啟動時載入模型或初始化連線。"""
+
+    async def aclose(self) -> None:
+        """在 FastAPI lifespan 結束時釋放資源。"""
+
+    @abstractmethod
+    async def translate(
+        self,
+        text: str,
+        *,
+        source_lang: str,
+        target_lang: str,
+        prev_text: str | None = None,
+        next_text: str | None = None,
+    ) -> str:
+        ...
+
+    def postprocess(self, text: str, target_lang: str) -> str:
+        cleaned = text.strip().strip('"').strip("'")
+        # 移除部分推理模型可能輸出的 <think>...</think> 標籤
+        if "</think>" in cleaned:
+            cleaned = cleaned.split("</think>", 1)[1].strip()
+        if self._cc and _should_convert_tw(target_lang):
+            cleaned = self._cc.convert(cleaned)
+        return cleaned
+
+    async def safe_translate(
+        self,
+        text: str,
+        *,
+        source_lang: str,
+        target_lang: str,
+        prev_text: str | None = None,
+        next_text: str | None = None,
+    ) -> str:
+        if len(text) > self.settings.max_input_chars:
+            return "[內容過長略過]"
+        try:
+            result = await self.translate(
+                text,
+                source_lang=source_lang,
+                target_lang=target_lang,
+                prev_text=prev_text,
+                next_text=next_text,
+            )
+            return self.postprocess(result, target_lang)
+        except Exception:
+            logger.exception("翻譯失敗: %s", text[:80])
+            return f"[翻譯錯誤] {text}"
+
+
+class LocalTransformersTranslator(TranslatorBackend):
+    """使用新版 Transformers (AutoModelForCausalLM + apply_chat_template) 跑本地翻譯模型。"""
+
+    def __init__(self, settings: Settings) -> None:
+        super().__init__(settings)
+        self._model: Any = None
+        self._tokenizer_or_processor: Any = None
+        model_lower = settings.local_model_id.lower()
+        self._is_translategemma = "translategemma" in model_lower
+        self._is_hymt = "hy-mt" in model_lower
+        self._lock = asyncio.Lock()
+        self._load_lock = asyncio.Lock()
+        self._loaded = False
+
+    @property
+    def backend_name(self) -> str:
+        return "local"
+
+    @property
+    def model_name(self) -> str:
+        return self.settings.local_model_id
+
+    def _load_sync(self) -> None:
+        import torch
+        from transformers import AutoModelForCausalLM, AutoProcessor, AutoTokenizer
+
+        model_id = self.settings.local_model_id
+        dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
+
+        logger.info("載入本地翻譯模型: %s (dtype=%s)", model_id, dtype)
+        if self._is_translategemma:
+            self._tokenizer_or_processor = AutoProcessor.from_pretrained(model_id)
+        else:
+            self._tokenizer_or_processor = AutoTokenizer.from_pretrained(model_id)
+
+        self._model = AutoModelForCausalLM.from_pretrained(
+            model_id,
+            dtype=dtype,
+            device_map="auto",
+            use_kernels=False,
+        )
+        self._model.eval()
+
+    async def load(self) -> None:
+        if self._loaded:
+            return
+        async with self._load_lock:
+            if self._loaded:
+                return
+            self.status = "loading"
+            self.load_error = None
+            try:
+                await asyncio.to_thread(self._load_sync)
+            except Exception as exc:
+                self.status = "error"
+                self.load_error = str(exc)
+                raise
+            self._loaded = True
+            self.status = "ready"
+
+    def _generate_sync(
+        self,
+        text: str,
+        *,
+        source_lang: str,
+        target_lang: str,
+        prev_text: str | None = None,
+        next_text: str | None = None,
+    ) -> str:
+        import torch
+
+        if self._model is None or self._tokenizer_or_processor is None:
+            raise RuntimeError("模型尚未載入完成")
+
+        if self._is_translategemma:
+            # TranslateGemma 使用結構化訊息格式
+            messages = [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "source_lang_code": source_lang,
+                            "target_lang_code": target_lang,
+                            "text": text,
+                        }
+                    ],
+                }
+            ]
+        elif self._is_hymt:
+            # HY-MT 是專用翻譯模型，必須使用官方純淨單句格式，不可混入 Previous/Next/Target 標籤
+            tgt_name = (
+                "Chinese"
+                if target_lang.lower().startswith("zh")
+                else _lang_label(target_lang)
+            )
+            prompt = (
+                f"Translate the following segment into {tgt_name}, "
+                f"without additional explanation.\n\n{text}"
+            )
+            messages = [{"role": "user", "content": prompt}]
+        else:
+            prompt = _build_subtitle_prompt(
+                text,
+                source_lang=source_lang,
+                target_lang=target_lang,
+                prev_text=prev_text,
+                next_text=next_text,
+            )
+            messages = [{"role": "user", "content": prompt}]
+
+        encoded = self._tokenizer_or_processor.apply_chat_template(
+            messages,
+            tokenize=True,
+            add_generation_prompt=True,
+            return_dict=True,
+            return_tensors="pt",
+        )
+
+        if hasattr(encoded, "to"):
+            model_inputs = encoded.to(self._model.device)
+        else:
+            model_inputs = {"input_ids": encoded.to(self._model.device)}
+
+        input_len = model_inputs["input_ids"].shape[1]
+
+        with torch.inference_mode():
+            outputs = self._model.generate(
+                **model_inputs,
+                max_new_tokens=self.settings.local_max_new_tokens,
+                do_sample=False,
+            )
+
+        generated_ids = outputs[0][input_len:]
+        return self._tokenizer_or_processor.decode(
+            generated_ids, skip_special_tokens=True
+        )
+
+    async def translate(
+        self,
+        text: str,
+        *,
+        source_lang: str,
+        target_lang: str,
+        prev_text: str | None = None,
+        next_text: str | None = None,
+    ) -> str:
+        await self.load()
+        async with self._lock:
+            return await asyncio.to_thread(
+                self._generate_sync,
+                text,
+                source_lang=source_lang,
+                target_lang=target_lang,
+                prev_text=prev_text,
+                next_text=next_text,
+            )
+
+
+class OpenAICompatibleTranslator(TranslatorBackend):
+    """透過 OpenAI 相容 API 翻譯（支援 Ollama / LM Studio / OpenAI / Gemini 等）。"""
+
+    def __init__(self, settings: Settings) -> None:
+        super().__init__(settings)
+        self._client: Any = None
+
+    @property
+    def backend_name(self) -> str:
+        return "openai"
+
+    @property
+    def model_name(self) -> str:
+        return self.settings.openai_model
+
+    async def load(self) -> None:
+        self.status = "loading"
+        self.load_error = None
+        try:
+            from openai import AsyncOpenAI
+
+            self._client = AsyncOpenAI(
+                base_url=self.settings.openai_base_url,
+                api_key=self.settings.openai_api_key,
+            )
+            logger.info(
+                "初始化 OpenAI 相容翻譯端點: %s (model=%s)",
+                self.settings.openai_base_url,
+                self.settings.openai_model,
+            )
+            self.status = "ready"
+        except Exception as exc:
+            self.status = "error"
+            self.load_error = str(exc)
+            raise
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.close()
+            self._client = None
+
+    async def translate(
+        self,
+        text: str,
+        *,
+        source_lang: str,
+        target_lang: str,
+        prev_text: str | None = None,
+        next_text: str | None = None,
+    ) -> str:
+        if self._client is None:
+            await self.load()
+
+        prompt = _build_subtitle_prompt(
+            text,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            prev_text=prev_text,
+            next_text=next_text,
+        )
+
+        response = await self._client.chat.completions.create(
+            model=self.settings.openai_model,
+            temperature=0.2,
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You are a concise, accurate subtitle translator.",
+                },
+                {"role": "user", "content": prompt},
+            ],
+        )
+        return response.choices[0].message.content or ""
+
+
+def create_translator(settings: Settings) -> TranslatorBackend:
+    if settings.translator_backend == "openai":
+        return OpenAICompatibleTranslator(settings)
+    return LocalTransformersTranslator(settings)

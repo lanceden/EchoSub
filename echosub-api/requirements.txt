@@ -1,9 +1,18 @@
-fastapi
-uvicorn
-youtube-transcript-api
-transformers
-torch
-python-multipart
-opencc-python-reimplemented
-sentencepiece
-accelerate
+fastapi>=0.115
+uvicorn[standard]>=0.34
+python-multipart>=0.0.20
+pydantic-settings>=2.8
+httpx>=0.28
+opencc-python-reimplemented>=0.1.7
+openai>=1.70
+
+# YouTube 字幕擷取與本地 Whisper 語音辨識
+youtube-transcript-api>=1.0
+faster-whisper>=1.1
+yt-dlp>=2025.1
+
+# 本地翻譯模型推理（若只用 TRANSLATOR_BACKEND=openai 可省略以下套件）
+transformers>=4.51
+torch>=2.5
+accelerate>=1.5
+sentencepiece>=0.2

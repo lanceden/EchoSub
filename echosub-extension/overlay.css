@@ -1,0 +1,43 @@
+.echosub-ext-overlay {
+  position: fixed;
+  z-index: 2147483647;
+  padding: 10px 18px;
+  border-radius: 12px;
+  background: rgba(9, 10, 15, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+  color: #ffffff;
+  text-align: center;
+  font-family: system-ui, -apple-system, "Segoe UI", "Microsoft JhengHei", sans-serif;
+  line-height: 1.4;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  user-select: none;
+  cursor: grab;
+  touch-action: none;
+  pointer-events: auto;
+}
+
+.echosub-ext-overlay.echosub-dragging {
+  cursor: grabbing;
+  border-color: rgba(45, 212, 191, 0.7);
+}
+
+.echosub-ext-zh {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+}
+
+.echosub-ext-en {
+  margin-top: 3px;
+  color: #d4d4d8;
+}
+
+.echosub-size-sm .echosub-ext-zh { font-size: 15px; }
+.echosub-size-sm .echosub-ext-en { font-size: 12px; }
+
+.echosub-size-md .echosub-ext-zh { font-size: 19px; }
+.echosub-size-md .echosub-ext-en { font-size: 14px; }
+
+.echosub-size-lg .echosub-ext-zh { font-size: 24px; }
+.echosub-size-lg .echosub-ext-en { font-size: 16px; }

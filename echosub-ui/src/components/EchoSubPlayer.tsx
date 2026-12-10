@@ -1,111 +1,152 @@
-"use client"
+"use client";
 
-import React, { useEffect, useRef, useState } from "react"
-import ReactPlayer from "react-player"
-import { parseSync } from "subtitle"
-import DraggableSubtitlesOverlay from "./DraggableSubtitlesOverlay"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import ReactPlayer from "react-player";
+import { Maximize2, Minimize2 } from "lucide-react";
+import type {
+  SubtitleCue,
+  SubtitleDisplayMode,
+  SubtitleFontScale,
+} from "@/lib/subtitles";
+import DraggableSubtitlesOverlay from "./DraggableSubtitlesOverlay";
 
-type Subtitle = {
-  start: number
-  end: number
-  zh?: string
-  en?: string
+const emptySubscribe = () => () => {};
+
+interface SeekRequest {
+  seconds: number;
+  seq: number;
 }
 
 interface Props {
-  videoUrl: string
-  subtitleUrl: string
+  videoUrl: string;
+  isLocalMedia?: boolean;
+  activeCue: SubtitleCue | null;
+  displayMode: SubtitleDisplayMode;
+  fontScale: SubtitleFontScale;
+  bgOpacity: number;
+  resetSignal: number;
+  seekRequest: SeekRequest | null;
+  onTimeUpdateMs: (ms: number) => void;
 }
 
-export default function EchoSubPlayer({ videoUrl, subtitleUrl }: Props) {
-  const [subtitles, setSubtitles] = useState<Subtitle[]>([])
-  const [currentSub, setCurrentSub] = useState<Subtitle | null>(null)
-  const [position, setPosition] = useState({ x: 0, y: 0 })
-  const playerRef = useRef<ReactPlayer>(null)
-  const containerRef = useRef<HTMLDivElement>(null)
-
-  // 👉 進入容器全螢幕
-  const goFullscreen = () => {
-    containerRef.current?.requestFullscreen?.()
-  }
+export default function EchoSubPlayer({
+  videoUrl,
+  isLocalMedia = false,
+  activeCue,
+  displayMode,
+  fontScale,
+  bgOpacity,
+  resetSignal,
+  seekRequest,
+  onTimeUpdateMs,
+}: Props) {
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
+  const containerRef = useRef<HTMLDivElement>(null);
+  const mediaRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
     const handleFullscreenChange = () => {
-      if (containerRef.current) {
-        const { offsetWidth, offsetHeight } = containerRef.current
-        setPosition({
-          x: offsetWidth / 2 - 150,
-          y: offsetHeight - 140,
-        })
+      // 若瀏覽器原生 <video> 自己進入全螢幕，會蓋掉外層字幕框；自動改切為容器全螢幕
+      if (
+        document.fullscreenElement &&
+        document.fullscreenElement === mediaRef.current &&
+        containerRef.current
+      ) {
+        void document
+          .exitFullscreen?.()
+          .then(() => containerRef.current?.requestFullscreen?.())
+          .catch(() => {});
+        return;
       }
-    }
-
-    document.addEventListener("fullscreenchange", handleFullscreenChange)
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
     return () => {
-      document.removeEventListener("fullscreenchange", handleFullscreenChange)
-    }
-  }, [containerRef])
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    };
+  }, []);
 
-  // 👉 載入 SRT 並做中英分行拆解
   useEffect(() => {
-    fetch(subtitleUrl)
-      .then((res) => res.text())
-      .then((data) => {
-        const parsed = parseSync(data).filter((e) => e.type === "cue")
-        const formatted = parsed.map((e: any) => {
-          const [zh, en] = e.data.text.split(/\r?\n/)
-          return {
-            start: e.data.start,
-            end: e.data.end,
-            zh: zh?.trim(),
-            en: en?.trim(),
-          }
-        })
-        setSubtitles(formatted)
-      })
-  }, [subtitleUrl])
+    if (!seekRequest || !mediaRef.current) return;
+    mediaRef.current.currentTime = seekRequest.seconds;
+  }, [seekRequest]);
 
-  // 👉 每秒檢查目前時間對應字幕
-  const handleProgress = ({ playedSeconds }: { playedSeconds: number }) => {
-    const now = playedSeconds * 1000
-    const active = subtitles.find((s) => now >= s.start && now <= s.end)
-    setCurrentSub(active || null)
-  }
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.();
+    } else {
+      containerRef.current?.requestFullscreen?.();
+    }
+  };
+
+  const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    onTimeUpdateMs(e.currentTarget.currentTime * 1000);
+  };
 
   return (
     <div
       ref={containerRef}
-      className="relative aspect-video w-full max-w-5xl mx-auto">
-      <ReactPlayer
-        key={videoUrl}
-        url={videoUrl}
-        controls
-        ref={playerRef}
-        width="100%"
-        height="100%"
-        onProgress={handleProgress}
-        className="react-player"
-        wrapperClassName="relative w-full h-full"
-        config={{ youtube: { playerVars: { showinfo: 1 } } }}
-      />
+      className="group relative aspect-video w-full overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl shadow-black/60"
+    >
+      {mounted &&
+        (isLocalMedia ? (
+          <video
+            key={videoUrl}
+            ref={mediaRef}
+            src={videoUrl}
+            controls
+            controlsList="nofullscreen"
+            onDoubleClick={toggleFullscreen}
+            className="h-full w-full bg-black object-contain"
+            onTimeUpdate={handleTimeUpdate}
+          />
+        ) : (
+          <ReactPlayer
+            key={videoUrl}
+            ref={mediaRef}
+            src={videoUrl}
+            controls
+            width="100%"
+            height="100%"
+            onTimeUpdate={handleTimeUpdate}
+          />
+        ))}
 
-      {/* 字幕顯示區 */}
-      {currentSub && (
+      {activeCue && (
         <DraggableSubtitlesOverlay
-          zh={currentSub.zh}
-          en={currentSub.en}
+          key={resetSignal}
+          zh={activeCue.zh}
+          en={activeCue.en}
+          displayMode={displayMode}
+          fontScale={fontScale}
+          bgOpacity={bgOpacity}
           containerRef={containerRef}
         />
       )}
 
-      {/* 全螢幕控制按鈕 */}
-      <div className="absolute top-2 right-2 z-10">
-        <button
-          className="bg-teal-500 text-white px-4 py-1 text-sm rounded hover:bg-teal-600 transition"
-          onClick={goFullscreen}>
-          全螢幕
-        </button>
-      </div>
+      <button
+        type="button"
+        title={isFullscreen ? "退出全螢幕" : "劇院全螢幕（保留自訂雙語字幕）"}
+        onClick={toggleFullscreen}
+        className="absolute top-3 right-3 z-30 flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-950/75 px-2.5 py-1.5 text-xs font-medium text-zinc-100 opacity-85 backdrop-blur-md transition hover:border-teal-400/50 hover:bg-zinc-900 hover:opacity-100"
+      >
+        {isFullscreen ? (
+          <>
+            <Minimize2 className="h-3.5 w-3.5" />
+            退出全螢幕
+          </>
+        ) : (
+          <>
+            <Maximize2 className="h-3.5 w-3.5" />
+            全螢幕
+          </>
+        )}
+      </button>
     </div>
-  )
+  );
 }

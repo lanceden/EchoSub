@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EchoSub</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <span class="logo">文</span>
+        <div>
+          <div class="title">EchoSub</div>
+          <div class="subtitle">本地雙語字幕外掛</div>
+        </div>
+      </div>
+      <div id="health-pill" class="pill pill-warn">檢查連線中...</div>
+    </header>
+
+    <main class="body">
+      <div class="card">
+        <div class="label">目前頁面</div>
+        <div id="page-url" class="url-text">讀取中...</div>
+
+        <div class="actions">
+          <button id="start-btn" class="btn btn-primary">開始抓字幕並翻譯</button>
+          <button id="stop-btn" class="btn btn-danger hidden">停止</button>
+        </div>
+
+        <div id="status-box" class="status-box">
+          <div id="status-text" class="status-text">點擊按鈕即可開始</div>
+          <div id="progress-wrap" class="progress-wrap hidden">
+            <div id="progress-bar" class="progress-bar"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card controls">
+        <div class="control-row">
+          <span class="label">顯示模式</span>
+          <div class="seg" id="mode-group">
+            <button data-mode="bilingual" class="seg-btn active">中英雙語</button>
+            <button data-mode="zh" class="seg-btn">僅中文</button>
+            <button data-mode="en" class="seg-btn">僅原文</button>
+          </div>
+        </div>
+
+        <div class="control-row">
+          <span class="label">字體大小</span>
+          <div class="seg" id="size-group">
+            <button data-size="sm" class="seg-btn">SM</button>
+            <button data-size="md" class="seg-btn active">MD</button>
+            <button data-size="lg" class="seg-btn">LG</button>
+          </div>
+        </div>
+
+        <div class="control-row">
+          <span class="label">API 位址</span>
+          <input id="api-input" type="url" class="input" placeholder="http://127.0.0.1:8000" />
+        </div>
+
+        <button id="download-btn" class="btn btn-secondary" disabled>
+          匯出雙語 SRT（0 句）
+        </button>
+      </div>
+    </main>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

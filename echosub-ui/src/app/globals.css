@@ -118,5 +118,12 @@
   }
   body {
     @apply bg-background text-foreground;
+    color-scheme: dark;
   }
+}
+
+/* Dark cinema scrollbar */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
 }

@@ -15,6 +15,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!echosub-ui/src/lib/
 lib64/
 parts/
 sdist/
@@ -182,6 +183,8 @@ cython_debug/
 
 # Ruff stuff:
 .ruff_cache/
+.jobs_cache/
+node_modules/
 
 # PyPI configuration file
 .pypirc

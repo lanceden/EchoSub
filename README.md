@@ -1,111 +1,119 @@
-# EchoSub 🗣️🎬  
-> 即時語音轉字幕 + 雙語翻譯｜Whisper + NLLB 離線字幕神器
+# EchoSub
 
-🎯 **為什麼存在？**  
-在看 Stanford AI 課、TED 講座、國外影片時，我總遇到「沒有字幕 / 看不懂」的情況。這就是我做 EchoSub 的理由：讓任何一段語音，都能在你眼前變成即時可讀的雙語字幕。
+**貼上 YouTube 連結或拖進本地影片，直接在本機生出可點擊、可搜尋的雙語字幕播放器。**
 
----
+![EchoSub 介面預覽](./docs/demo.png)
 
-## ✨ 功能亮點
+## 跟瀏覽器翻譯外掛、YouTube 自動翻譯差在哪？
 
-- 🎙 Whisper 語音辨識：支援本地推理與多語口音
-- 🌍 NLLB 翻譯：支援 200+ 種語言，整合 CTranslate2 提升推理效能
-- 💬 雙語字幕：中英文並排，對齊時間軸，自動分段
-- 🧠 智慧字幕處理邏輯：
-  - 按句子切割並合併片段
-  - 自訂最大長度避免字幕過長
-  - 多線程翻譯與錯誤處理
-- 📦 支援 .vtt → 雙語 .srt 字幕產出
+平常看國外技術課或演講影片，內建翻譯常常翻得很生硬、沒字幕的影片完全沒輒，也沒辦法回頭搜尋講者剛才提過哪個專有名詞。EchoSub 把整條流程搬到本地跑：
 
----
+- **貼上 YouTube 網址就直接跑**：後端自動抓字幕、把零碎片段合併成完整句子再逐句串流翻譯；如果影片根本沒字幕，會自動退回本地 **Whisper（`faster-whisper`）** 辨識語音。
+- **本地影片／音檔也能用**：直接選 `.mp4`、`.webm`、`.mp3`、`.wav`，瀏覽器本機播放的同時，後端用 Whisper 轉錄並即時串流雙語字幕，檔案不用上傳到雲端。
+- **互動式雙語逐字稿側欄**：邊看邊同步高亮目前這一句，點任何一句直接跳轉時間軸，也能直接搜尋中文或英文關鍵字。
+- **播放器自己調到順眼**：字幕框可自由拖拉位置，支援切換「中英雙語／僅中文／僅原文」、字體大小、底色透明度，也能一鍵匯出標準 `.srt` 檔。
+- **翻譯模型隨你換**：預設用免申請權限的本地輕量模型 `tencent/HY-MT1.5-1.8B`，也可以改環境變數換成 `google/translategemma-4b-it`、`Qwen/Qwen3-4B`，或直接接本機 Ollama／OpenAI／Gemini API。
 
-## 📂 專案架構
+## 專案結構
 
-```
-/echo-sub/
-├── frontend/        # Next.js + shadcn UI 字幕播放器 (規劃中)
-├── backend/         # Whisper / NLLB API 實作
-├── scripts/
-│   └── merge_vtt_to_bilingual_srt.py   # 雙語字幕生成器（已完成 ✅）
-├── models/          # 模型權重 (faster-whisper / NLLB / CTranslate2)
-├── public/          # 測試影片與字幕範例
-└── README.md
+```text
+EchoSub/
+├── echosub-api/        # FastAPI 後端（YouTube / yt-dlp 字幕與串流、Whisper 辨識、上下文雙語翻譯）
+├── echosub-ui/         # Next.js 16 深色劇院風播放器與互動式逐字稿介面（適合本地影片與逐字稿整理）
+├── echosub-extension/  # Chrome / Edge 擴充套件（免建置，直接疊雙語字幕在原網站影片上）
+└── docs/               # 介面預覽圖
 ```
 
----
+## 快速開始
 
-## 📽️ DEMO (即將提供)
-🎬【播放影片 → 字幕同步出現】的短影片將上線，敬請期待！
----
+只想先看介面效果的話，單獨啟動前端就會自動載入內建的互動範例（Demo 模式），不用先裝 Python 環境。
 
-🧾 字幕輸出範例：
-（來自 demo.vtt 生成的雙語 SRT）
-```srt
-1
-00:00:12,500 --> 00:00:14,000
-這是一個範例字幕         ← 中文翻譯
-This is an example subtitle.  ← 原始英文
+要同時啟動前後端，先安裝兩邊的依賴，再從專案根目錄執行 `pnpm all`：
 
-```
-
-## ⚙️ 使用方式（字幕轉換工具）
-
-1. 安裝 Python 套件：
 ```bash
-pip install torch transformers ctranslate2 opencc-python-reimplemented
+cd echosub-ui
+pnpm install
+cd ../echosub-api
+python -m pip install -r requirements.txt
+cd ..
+pnpm all
 ```
 
-2. 執行字幕合併與翻譯：
+需要 Python 3.11+（如果要用 Whisper 辨識音訊，系統需有 `ffmpeg`）。按 `Ctrl+C` 可一起停止前後端。若要建立後端環境設定，將 `echosub-api/.env.example` 複製為 `echosub-api/.env`。
+
+也可以從專案根目錄分別啟動單一服務：
+
 ```bash
-python scripts/merge_vtt_to_bilingual_srt.py --input ./public/demo.vtt --output ./public/demo.srt
+pnpm frontend
+pnpm backend
 ```
 
-3. 預設會讀取 `subtitles-en.vtt` 並輸出為 `translated_bilingual_semantic.srt`
+### 1. 啟動前端（`echosub-ui`）
 
----
+需要 Node.js 20+ 與 pnpm（或 npm）。
 
-## 🔬 技術細節｜merge_vtt_to_bilingual_srt.py
+```bash
+cd echosub-ui
+pnpm install
+pnpm dev
+```
 
-> 自動將原始英文字幕（.vtt）轉成「語意完整、時間對齊」的中英雙語 .srt 字幕檔。
+打開 `http://localhost:3000` 就能開始用。若後端不是跑在 `http://localhost:8000`，在 `echosub-ui/.env.local` 設定 `NEXT_PUBLIC_API_URL` 即可。
 
-| 功能模組 | 說明 |
-|----------|------|
-| 📌 字幕合併 | 依據句尾標點與最大長度限制，自動將連續片段合併 |
-| 🧠 翻譯效能 | 採用 CTranslate2 + 多執行緒加速，支援 GPU |
-| 🈳 字體排版 | 雙語字幕採上下排列，更適合觀看影片時閱讀 |
-| 🔁 語言轉換 | 使用 OpenCC 進行簡轉繁，預設為台灣用語 |
+### 2. 啟動後端（`echosub-api`）
 
----
+需要 Python 3.11+（如果要用 Whisper 辨識音訊，系統需有 `ffmpeg`）。
 
-## 🧱 Roadmap
+```bash
+cd echosub-api
+pip install -r requirements.txt
+cp .env.example .env
+uvicorn main:app --reload --port 8000
+```
 
-- [x] 雙語字幕合併翻譯模組
-- [ ] 即時語音擷取（Streaming / FFmpeg）
-- [ ] Next.js 字幕播放器 UI
-- [ ] 語言自動偵測與切換 (fastText / CLD3)
-- [ ] OBS 插件整合 / 瀏覽器外掛
+第一次啟動本地模式會自動從 Hugging Face 下載權重（請預留磁碟空間，並視網速等待幾分鐘，網頁右上角會顯示「模型下載／載入中」直到轉成綠燈）：
+- 翻譯模型 `tencent/HY-MT1.5-1.8B`：約 **3.6 GB**
+- 語音模型 `faster-whisper large-v3-turbo`：約 **1.6 GB**（第一次真的需要語音辨識時才下載，平常不佔 VRAM）
 
----
+如果電腦沒有獨立顯卡、磁碟空間不夠，或不想在本地下載大模型，可以直接切到下方的 `openai` 模式接 Ollama 或雲端 API。
 
-## 👀 適合誰用？
+#### 切換翻譯模型或改接 API
 
-- 想看國外影片卻沒有字幕的人
-- AI 工程師 / 學習者觀看英文技術內容卻無法即時理解
-- 教學影片創作者需要快速生成雙語字幕
-- 有語言障礙需求的族群（聽力弱、移民學生等）
+修改 `echosub-api/.env` 即可：
 
----
+```env
+# 1. 本地模型（預設，免申請權限）
+TRANSLATOR_BACKEND=local
+LOCAL_MODEL_ID=tencent/HY-MT1.5-1.8B
+# 也可以換成：tencent/HY-MT1.5-7B、Qwen/Qwen3-4B、google/translategemma-4b-it（需 HF_TOKEN）
 
-## 🤝 加入貢獻！
+# 2. 改接本機 Ollama（不想在 FastAPI 裡佔 VRAM 時推薦）
+# TRANSLATOR_BACKEND=openai
+# OPENAI_BASE_URL=http://localhost:11434/v1
+# OPENAI_API_KEY=ollama
+# OPENAI_MODEL=qwen3:8b
+```
 
-你可以幫忙：
+只用 `openai` 模式的話，不需要安裝 `torch` 與 `transformers`。
 
-- 🌍 加入更多語言翻譯模型（如日 → 英）
-- 🚀 加速處理流程（支援 streaming、分段 queue）
-- 🧪 改進字幕樣式與排版（多人字幕樣式）
+### 3. 安裝瀏覽器擴充套件（`echosub-extension`，選用）
 
----
+如果平常習慣直接在 YouTube、`ok.ru`、Bilibili 等原網站看片，不需要另外開 `echosub-ui`，只要開著 `echosub-api` 再裝上這個擴充套件即可（純 Manifest V3，免編譯）：
 
-EchoSub 讓世界上所有語言的聲音，都能成為你眼前的字幕。
+1. 打開 Chrome 網址列輸入 `chrome://extensions/`（Edge 請輸入 `edge://extensions/`）。
+2. 開啟右上角（或左側）的「**開發人員模式**」。
+3. 點擊「**載入未封裝項目**」，選擇本專案底下的 `echosub-extension` 資料夾。
+4. 確認本機 `echosub-api` 已啟動後，打開任意影片網頁，點擊右上角 **EchoSub** 圖示 → 按「**開始抓字幕並翻譯**」，雙語字幕就會直接疊在原網站的影片上（可拖曳位置、切換雙語／單語、調整字體大小、匯出 SRT，全螢幕也會保留字幕）。
 
+## 後端 API
 
+| Method | Path | 說明 |
+| --- | --- | --- |
+| `GET` | `/health` | 檢查服務狀態與目前使用的翻譯／Whisper 模型 |
+| `POST` | `/youtube/translate_stream` | 傳入 `{ "url": "..." }`，自動抓字幕（無字幕時改跑 Whisper），以 NDJSON 串流回傳進度與雙語字幕 |
+| `POST` | `/media/transcribe_stream` | 上傳本地影片或音檔（欄位 `file`），跑 Whisper 辨識後以 NDJSON 串流回傳雙語字幕 |
+| `POST` | `/translate_srt` | 上傳 `.srt` 或 `.vtt`，整份翻完回傳 JSON |
+| `POST` | `/translate_srt_stream` | 上傳 `.srt` 或 `.vtt`，以 `text/plain` 逐段串流回傳雙語 SRT |
+| `POST` | `/translate_srt_test` | 只翻前 `max_seconds` 秒（預設 10 秒），方便快速測試模型 |
+
+翻譯 API 皆支援指定 `source_lang` 與 `target_lang`（預設 `en` → `zh-TW`，並透過 OpenCC 轉為台灣常用繁體詞彙）。

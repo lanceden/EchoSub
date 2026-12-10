@@ -1,0 +1,751 @@
+import asyncio
+from collections.abc import AsyncIterator
+from pathlib import Path
+import tempfile
+from urllib.parse import quote, urljoin
+
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, Response, StreamingResponse
+import httpx
+from pydantic import BaseModel
+
+from config import get_settings
+from services.jobs import JobManager, TranslationJob
+from services.srt import (
+    SubtitleEntry,
+    build_bilingual_srt,
+    format_bilingual_block,
+    parse_subtitles,
+    timestamp_to_seconds,
+)
+from services.transcriber import WhisperTranscriber
+from services.translator import TranslatorBackend
+from services.youtube import (
+    download_youtube_audio,
+    extract_stream_info,
+    extract_youtube_id,
+    fetch_youtube_subtitles,
+)
+
+router = APIRouter()
+
+
+class YouTubeTranslateRequest(BaseModel):
+    url: str
+    source_lang: str | None = None
+    target_lang: str | None = None
+    fallback_whisper: bool = True
+    force_whisper: bool = False
+
+
+def _get_translator(request: Request) -> TranslatorBackend:
+    translator: TranslatorBackend | None = getattr(
+        request.app.state, "translator", None
+    )
+    if translator is None:
+        raise HTTPException(status_code=503, detail="翻譯引擎尚未就緒")
+    return translator
+
+
+def _get_transcriber(request: Request) -> WhisperTranscriber:
+    transcriber: WhisperTranscriber | None = getattr(
+        request.app.state, "transcriber", None
+    )
+    if transcriber is None:
+        raise HTTPException(status_code=503, detail="Whisper 模組尚未就緒")
+    return transcriber
+
+
+def _get_jobs(request: Request) -> JobManager:
+    jobs: JobManager | None = getattr(request.app.state, "jobs", None)
+    if jobs is None:
+        raise HTTPException(status_code=503, detail="任務管理器尚未就緒")
+    return jobs
+
+
+async def _read_subtitle_file(file: UploadFile) -> list[SubtitleEntry]:
+    raw = await file.read()
+    try:
+        content = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(
+            status_code=400, detail="字幕檔編碼必須是 UTF-8"
+        ) from exc
+
+    entries = parse_subtitles(content)
+    if not entries:
+        raise HTTPException(
+            status_code=400, detail="找不到有效的 SRT 或 VTT 字幕內容"
+        )
+    return entries
+
+
+def _neighbor_context(
+    entries: list[SubtitleEntry], index: int, window: int
+) -> tuple[str | None, str | None]:
+    if window <= 0:
+        return None, None
+    prev_text = entries[index - 1].text if index > 0 else None
+    next_text = entries[index + 1].text if index + 1 < len(entries) else None
+    return prev_text, next_text
+
+
+async def _run_translation_into_job(
+    job: TranslationJob,
+    entries: list[SubtitleEntry],
+    translator: TranslatorBackend,
+    *,
+    jobs: JobManager,
+    source_lang: str,
+    target_lang: str,
+    context_window: int,
+    start_index: int = 0,
+) -> None:
+    total = len(entries)
+    job.source_lang = source_lang
+    job.target_lang = target_lang
+    job.source_entries = [
+        {"index": e.index, "start": e.start, "end": e.end, "text": e.text}
+        for e in entries
+    ]
+    jobs.persist_job(job)
+
+    if translator.status != "ready":
+        await job.set_status(
+            f"正在下載／載入翻譯模型（{translator.model_name}），完成後會自動開始翻譯...",
+            stage="loading_model",
+            total=total,
+        )
+        await translator.load()
+
+    await job.set_status(
+        f"共 {total} 句，從第 {start_index + 1} 句開始翻譯..."
+        if start_index > 0
+        else f"共 {total} 句，開始即時翻譯...",
+        stage="translating",
+        total=total,
+    )
+
+    for i in range(start_index, total):
+        entry = entries[i]
+        prev_text, next_text = _neighbor_context(entries, i, context_window)
+        zh = await translator.safe_translate(
+            entry.text,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            prev_text=prev_text,
+            next_text=next_text,
+        )
+        await job.add_cue(
+            {
+                "index": i + 1,
+                "total": total,
+                "start_ms": int(round(timestamp_to_seconds(entry.start) * 1000)),
+                "end_ms": int(round(timestamp_to_seconds(entry.end) * 1000)),
+                "start": entry.start,
+                "end": entry.end,
+                "zh": zh,
+                "en": entry.text,
+            }
+        )
+
+
+@router.get("/jobs/latest")
+async def get_latest_job(request: Request):
+    jobs = _get_jobs(request)
+    latest = jobs.get_latest_job()
+    if latest is None:
+        return {"job": None}
+    return {"job": latest.to_summary()}
+
+
+@router.get("/jobs/by_url")
+async def get_job_by_url(request: Request, url: str = Query(...)):
+    jobs = _get_jobs(request)
+    found = jobs.find_latest_by_source(url)
+    if found is None:
+        return {"job": None}
+    return {"job": found.to_summary()}
+
+
+@router.get("/jobs/{job_id}")
+async def get_job_snapshot(request: Request, job_id: str):
+    jobs = _get_jobs(request)
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="找不到指定的任務")
+    return {**job.to_summary(), "cues": job.cues}
+
+
+@router.get("/jobs/{job_id}/stream")
+async def stream_job(
+    request: Request,
+    job_id: str,
+    from_index: int = Query(default=0, ge=0),
+):
+    jobs = _get_jobs(request)
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="找不到指定的任務")
+
+    return StreamingResponse(
+        jobs.stream_events(job, from_index=from_index),
+        media_type="application/x-ndjson; charset=utf-8",
+    )
+
+
+async def _proxy_remote_stream(
+    request: Request, target_url: str, base_headers: dict[str, str]
+) -> StreamingResponse:
+    req_headers = dict(base_headers)
+    if range_header := request.headers.get("range"):
+        req_headers["Range"] = range_header
+
+    client = httpx.AsyncClient(follow_redirects=True, timeout=30.0)
+    upstream = await client.send(
+        client.build_request("GET", target_url, headers=req_headers),
+        stream=True,
+    )
+
+    resp_headers: dict[str, str] = {}
+    for key in (
+        "content-type",
+        "content-length",
+        "content-range",
+        "accept-ranges",
+    ):
+        if val := upstream.headers.get(key):
+            resp_headers[key] = val
+
+    async def body() -> AsyncIterator[bytes]:
+        try:
+            async for chunk in upstream.aiter_bytes(64 * 1024):
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        body(),
+        status_code=upstream.status_code,
+        headers=resp_headers,
+        media_type=upstream.headers.get("content-type", "video/mp4"),
+    )
+
+
+def _rewrite_m3u8(content: str, base_url: str, job_id: str) -> str:
+    rewritten: list[str] = []
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            rewritten.append(line)
+            continue
+        abs_url = urljoin(base_url, stripped)
+        rewritten.append(f"/jobs/{job_id}/hls_seg?u={quote(abs_url, safe='')}")
+    return "\n".join(rewritten) + "\n"
+
+
+@router.get("/jobs/{job_id}/media")
+async def get_job_media(request: Request, job_id: str):
+    jobs = _get_jobs(request)
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="找不到指定的任務")
+    if job.media_path:
+        media_file = Path(job.media_path)
+        if media_file.is_file():
+            return FileResponse(media_file, filename=job.source_label)
+    if job.remote_stream_url:
+        return await _proxy_remote_stream(
+            request, job.remote_stream_url, job.remote_headers
+        )
+    raise HTTPException(status_code=404, detail="找不到此任務的影片串流")
+
+
+@router.get("/jobs/{job_id}/hls.m3u8")
+async def get_job_hls_manifest(request: Request, job_id: str):
+    jobs = _get_jobs(request)
+    job = jobs.get_job(job_id)
+    if job is None or not job.remote_stream_url:
+        raise HTTPException(status_code=404, detail="找不到 HLS 串流")
+
+    async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
+        upstream = await client.get(
+            job.remote_stream_url, headers=job.remote_headers
+        )
+        upstream.raise_for_status()
+        rewritten = _rewrite_m3u8(
+            upstream.text, str(upstream.url), job_id
+        )
+    return Response(
+        content=rewritten, media_type="application/vnd.apple.mpegurl"
+    )
+
+
+@router.get("/jobs/{job_id}/hls_seg")
+async def get_job_hls_segment(
+    request: Request, job_id: str, u: str = Query(...)
+):
+    jobs = _get_jobs(request)
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="找不到指定的任務")
+    if ".m3u8" in u.lower():
+        async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
+            upstream = await client.get(u, headers=job.remote_headers)
+            upstream.raise_for_status()
+            rewritten = _rewrite_m3u8(upstream.text, str(upstream.url), job_id)
+        return Response(
+            content=rewritten, media_type="application/vnd.apple.mpegurl"
+        )
+    return await _proxy_remote_stream(request, u, job.remote_headers)
+
+
+@router.post("/jobs/{job_id}/resume")
+async def resume_job_stream(request: Request, job_id: str):
+    """從上次中斷的句數繼續翻譯，不重跑 Whisper 或前面已翻好的句子。"""
+    settings = get_settings()
+    jobs = _get_jobs(request)
+    translator = _get_translator(request)
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="找不到指定的任務")
+
+    if job.status == "running":
+        return StreamingResponse(
+            jobs.stream_events(job, from_index=len(job.cues)),
+            media_type="application/x-ndjson; charset=utf-8",
+        )
+
+    if not job.source_entries:
+        raise HTTPException(
+            status_code=400, detail="此任務缺少原始語音段落紀錄，無法續譯"
+        )
+
+    start_index = len(job.cues)
+    entries = [
+        SubtitleEntry(
+            index=int(item["index"]),
+            start=str(item["start"]),
+            end=str(item["end"]),
+            text=str(item["text"]),
+        )
+        for item in job.source_entries
+    ]
+
+    async def runner(target_job: TranslationJob) -> None:
+        await _run_translation_into_job(
+            target_job,
+            entries,
+            translator,
+            jobs=jobs,
+            source_lang=target_job.source_lang,
+            target_lang=target_job.target_lang,
+            context_window=settings.context_window,
+            start_index=start_index,
+        )
+
+    jobs.resume_job(job, runner)
+    return StreamingResponse(
+        jobs.stream_events(job, from_index=start_index),
+        media_type="application/x-ndjson; charset=utf-8",
+    )
+
+
+@router.delete("/jobs/{job_id}")
+async def cancel_job(request: Request, job_id: str):
+    jobs = _get_jobs(request)
+    cancelled = await jobs.cancel_job(job_id)
+    return {"job_id": job_id, "cancelled": cancelled}
+
+
+@router.post("/youtube/translate_stream")
+@router.post("/url/translate_stream")
+async def youtube_translate_stream(
+    request: Request,
+    body: YouTubeTranslateRequest,
+):
+    settings = get_settings()
+    translator = _get_translator(request)
+    transcriber = _get_transcriber(request)
+    jobs = _get_jobs(request)
+    src = body.source_lang or settings.source_lang
+    tgt = body.target_lang or settings.target_lang
+    is_youtube = extract_youtube_id(body.url) is not None
+
+    # 同一個網址若已有進行中／已完成／可續譯的任務，直接續接或重播，不重複下載音軌或重跑 Whisper
+    existing = jobs.find_latest_by_source(body.url)
+    if existing is not None:
+        if existing.status in {"running", "done"}:
+            return StreamingResponse(
+                jobs.stream_events(existing, from_index=0),
+                media_type="application/x-ndjson; charset=utf-8",
+            )
+        if existing.can_resume:
+            start_index = len(existing.cues)
+            entries = [
+                SubtitleEntry(
+                    index=int(item["index"]),
+                    start=str(item["start"]),
+                    end=str(item["end"]),
+                    text=str(item["text"]),
+                )
+                for item in existing.source_entries
+            ]
+
+            async def resume_runner(target_job: TranslationJob) -> None:
+                await _run_translation_into_job(
+                    target_job,
+                    entries,
+                    translator,
+                    jobs=jobs,
+                    source_lang=target_job.source_lang,
+                    target_lang=target_job.target_lang,
+                    context_window=settings.context_window,
+                    start_index=start_index,
+                )
+
+            jobs.resume_job(existing, resume_runner)
+            return StreamingResponse(
+                jobs.stream_events(existing, from_index=0),
+                media_type="application/x-ndjson; charset=utf-8",
+            )
+
+    async def runner(job: TranslationJob) -> None:
+        entries: list[SubtitleEntry] = []
+        detected_lang = src
+        loop = asyncio.get_running_loop()
+
+        def report_download(msg: str) -> None:
+            loop.call_soon_threadsafe(
+                asyncio.create_task,
+                job.set_status(msg, stage="downloading"),
+            )
+
+        if is_youtube:
+            if not body.force_whisper:
+                await job.set_status("正在擷取 YouTube 字幕...", stage="fetching")
+                try:
+                    _, entries = await fetch_youtube_subtitles(
+                        body.url, preferred_lang=src
+                    )
+                except Exception as exc:
+                    if not body.fallback_whisper:
+                        raise RuntimeError(f"擷取字幕失敗：{exc}") from exc
+                    await job.set_status(
+                        "找不到可用 YouTube 字幕，改用本地 Whisper 語音辨識中...",
+                        stage="whisper",
+                    )
+
+            if not entries:
+                with tempfile.TemporaryDirectory(
+                    prefix="echosub_", ignore_cleanup_errors=True
+                ) as tmpdir:
+                    await job.set_status(
+                        "正在下載音訊供 Whisper 辨識...", stage="downloading"
+                    )
+                    audio_path = await download_youtube_audio(
+                        body.url, Path(tmpdir), on_progress=report_download
+                    )
+                    await job.set_status(
+                        f"正在使用 Whisper ({settings.whisper_model_id}) 轉錄語音...",
+                        stage="whisper",
+                    )
+                    detected_lang, entries = await transcriber.transcribe(
+                        audio_path, language=body.source_lang
+                    )
+        else:
+            # 通用網站（ok.ru / Bilibili / Vimeo / X 等）：
+            # 1) 只解析串流直連網址（不下載整部影片），立即讓前端開播
+            await job.set_status("正在解析線上影片串流網址...", stage="fetching")
+            info = await extract_stream_info(body.url, preferred_lang=src)
+            stream_url = info.get("stream_url")
+            is_hls = bool(info.get("is_hls"))
+            headers = info.get("headers") or {}
+
+            if stream_url:
+                proxy_path = (
+                    f"/jobs/{job.job_id}/hls.m3u8"
+                    if is_hls
+                    else f"/jobs/{job.job_id}/media"
+                )
+                await job.set_media(
+                    None,
+                    proxy_path,
+                    remote_stream_url=stream_url,
+                    remote_headers=headers,
+                    is_hls=is_hls,
+                )
+
+            # 2) 若網站本身有現成字幕，直接抓文字，零音訊下載
+            sub_url = info.get("subtitle_url")
+            if sub_url and not body.force_whisper:
+                try:
+                    async with httpx.AsyncClient(
+                        follow_redirects=True, timeout=20.0
+                    ) as client:
+                        sub_res = await client.get(sub_url, headers=headers)
+                        if sub_res.is_success:
+                            entries = parse_subtitles(sub_res.text)
+                except Exception:
+                    entries = []
+
+            # 3) 沒字幕時只抓輕量純音軌給 Whisper，影片本身照常串流播放
+            if not entries:
+                with tempfile.TemporaryDirectory(
+                    prefix="echosub_", ignore_cleanup_errors=True
+                ) as tmpdir:
+                    await job.set_status(
+                        "影片已開播，背景只下載輕量音軌供 Whisper 辨識...",
+                        stage="downloading",
+                    )
+                    audio_path = await download_youtube_audio(
+                        body.url, Path(tmpdir), on_progress=report_download
+                    )
+                    await job.set_status(
+                        f"正在使用 Whisper ({settings.whisper_model_id}) 轉錄語音...",
+                        stage="whisper",
+                    )
+                    detected_lang, entries = await transcriber.transcribe(
+                        audio_path, language=body.source_lang
+                    )
+
+        if not entries:
+            raise RuntimeError("未能取得任何字幕內容")
+
+        await _run_translation_into_job(
+            job,
+            entries,
+            translator,
+            jobs=jobs,
+            source_lang=detected_lang,
+            target_lang=tgt,
+            context_window=settings.context_window,
+        )
+
+    job = jobs.create_job(
+        kind="youtube" if is_youtube else "media",
+        source_label=body.url,
+        video_url=body.url if is_youtube else None,
+        runner=runner,
+    )
+    return StreamingResponse(
+        jobs.stream_events(job),
+        media_type="application/x-ndjson; charset=utf-8",
+    )
+
+
+@router.post("/media/transcribe_stream")
+async def media_transcribe_stream(
+    request: Request,
+    file: UploadFile = File(...),
+    source_lang: str | None = Query(default=None),
+    target_lang: str | None = Query(default=None),
+):
+    """上傳本地影片或音檔，背景執行 Whisper 轉錄與翻譯，支援前端重新整理後自動續接。"""
+    settings = get_settings()
+    translator = _get_translator(request)
+    transcriber = _get_transcriber(request)
+    jobs = _get_jobs(request)
+    tgt = target_lang or settings.target_lang
+
+    filename = file.filename or "media.mp4"
+    suffix = Path(filename).suffix or ".mp4"
+    cache_dir = Path(__file__).resolve().parent.parent / ".jobs_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    # 先以串流分塊寫入暫存檔，避免 1GB+ 影片一次讀進 RAM
+    staged_path = cache_dir / f"staging_{Path(tempfile.mktemp()).name}{suffix}"
+    written = 0
+    with staged_path.open("wb") as out:
+        while chunk := await file.read(4 * 1024 * 1024):
+            out.write(chunk)
+            written += len(chunk)
+
+    if written == 0:
+        staged_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="上傳檔案不可為空")
+
+    async def runner(job: TranslationJob) -> None:
+        media_path = cache_dir / f"{job.job_id}{suffix}"
+        staged_path.replace(media_path)
+        job.media_path = str(media_path)
+        job.video_url = f"/jobs/{job.job_id}/media"
+
+        await job.set_status(
+            f"正在使用 Whisper ({settings.whisper_model_id}) 辨識 {filename}...",
+            stage="whisper",
+        )
+        detected_lang, entries = await transcriber.transcribe(
+            media_path, language=source_lang
+        )
+
+        if not entries:
+            raise RuntimeError("音檔中沒有辨識到語音內容")
+
+        await _run_translation_into_job(
+            job,
+            entries,
+            translator,
+            jobs=jobs,
+            source_lang=detected_lang,
+            target_lang=tgt,
+            context_window=settings.context_window,
+        )
+
+    job = jobs.create_job(
+        kind="media",
+        source_label=filename,
+        runner=runner,
+    )
+    job.video_url = f"/jobs/{job.job_id}/media"
+    return StreamingResponse(
+        jobs.stream_events(job),
+        media_type="application/x-ndjson; charset=utf-8",
+    )
+
+
+@router.post("/jobs/srt")
+async def srt_translate_job_stream(
+    request: Request,
+    file: UploadFile = File(...),
+    source_lang: str | None = Query(default=None),
+    target_lang: str | None = Query(default=None),
+):
+    """上傳 SRT / VTT 檔案，背景執行翻譯並以 NDJSON 串流回傳（支援重新整理續接）。"""
+    settings = get_settings()
+    translator = _get_translator(request)
+    jobs = _get_jobs(request)
+    src = source_lang or settings.source_lang
+    tgt = target_lang or settings.target_lang
+
+    entries = await _read_subtitle_file(file)
+    filename = file.filename or "subtitles.srt"
+
+    async def runner(job: TranslationJob) -> None:
+        await _run_translation_into_job(
+            job,
+            entries,
+            translator,
+            jobs=jobs,
+            source_lang=src,
+            target_lang=tgt,
+            context_window=settings.context_window,
+        )
+
+    job = jobs.create_job(
+        kind="srt",
+        source_label=filename,
+        runner=runner,
+    )
+    return StreamingResponse(
+        jobs.stream_events(job),
+        media_type="application/x-ndjson; charset=utf-8",
+    )
+
+
+@router.post("/translate_srt")
+async def translate_srt_file(
+    request: Request,
+    file: UploadFile = File(...),
+    source_lang: str | None = Query(default=None),
+    target_lang: str | None = Query(default=None),
+):
+    settings = get_settings()
+    translator = _get_translator(request)
+    src = source_lang or settings.source_lang
+    tgt = target_lang or settings.target_lang
+
+    entries = await _read_subtitle_file(file)
+    translations: list[str] = []
+    for i, entry in enumerate(entries):
+        prev_text, next_text = _neighbor_context(entries, i, settings.context_window)
+        zh = await translator.safe_translate(
+            entry.text,
+            source_lang=src,
+            target_lang=tgt,
+            prev_text=prev_text,
+            next_text=next_text,
+        )
+        translations.append(zh)
+
+    return {
+        "translated_srt": build_bilingual_srt(entries, translations),
+        "count": len(entries),
+        "backend": translator.backend_name,
+        "model": translator.model_name,
+    }
+
+
+@router.post("/translate_srt_test")
+async def translate_srt_test(
+    request: Request,
+    file: UploadFile = File(...),
+    max_seconds: float = Query(default=10.0, gt=0),
+    source_lang: str | None = Query(default=None),
+    target_lang: str | None = Query(default=None),
+):
+    settings = get_settings()
+    translator = _get_translator(request)
+    src = source_lang or settings.source_lang
+    tgt = target_lang or settings.target_lang
+
+    entries = await _read_subtitle_file(file)
+    limited = [e for e in entries if timestamp_to_seconds(e.start) <= max_seconds]
+
+    translations: list[str] = []
+    for i, entry in enumerate(limited):
+        prev_text, next_text = _neighbor_context(limited, i, settings.context_window)
+        zh = await translator.safe_translate(
+            entry.text,
+            source_lang=src,
+            target_lang=tgt,
+            prev_text=prev_text,
+            next_text=next_text,
+        )
+        translations.append(zh)
+
+    return {
+        "translated_srt": build_bilingual_srt(limited, translations),
+        "count": len(limited),
+        "backend": translator.backend_name,
+        "model": translator.model_name,
+    }
+
+
+@router.post("/translate_srt_stream")
+async def translate_srt_stream(
+    request: Request,
+    file: UploadFile = File(...),
+    source_lang: str | None = Query(default=None),
+    target_lang: str | None = Query(default=None),
+):
+    settings = get_settings()
+    translator = _get_translator(request)
+    src = source_lang or settings.source_lang
+    tgt = target_lang or settings.target_lang
+
+    entries = await _read_subtitle_file(file)
+
+    async def generate() -> AsyncIterator[str]:
+        for i, entry in enumerate(entries):
+            if await request.is_disconnected():
+                break
+            prev_text, next_text = _neighbor_context(
+                entries, i, settings.context_window
+            )
+            zh = await translator.safe_translate(
+                entry.text,
+                source_lang=src,
+                target_lang=tgt,
+                prev_text=prev_text,
+                next_text=next_text,
+            )
+            yield format_bilingual_block(i + 1, entry, zh)
+
+    return StreamingResponse(generate(), media_type="text/plain; charset=utf-8")
+
+
+@router.get("/ping")
+async def ping():
+    return {"message": "pong"}

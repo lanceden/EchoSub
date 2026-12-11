@@ -606,9 +606,12 @@ export default function Page() {
       <header className="border-b border-white/10 bg-zinc-950/70 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-500/15 ring-1 ring-teal-400/30">
-              <Languages className="h-5 w-5 text-teal-400" />
-            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/icon.png"
+              alt="EchoSub"
+              className="h-9 w-9 rounded-xl shadow-sm ring-1 ring-white/10"
+            />
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-semibold tracking-tight text-white">

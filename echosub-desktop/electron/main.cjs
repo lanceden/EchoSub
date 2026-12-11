@@ -81,6 +81,7 @@ function resolveApiDir() {
   const candidates = [
     process.env.ECHOSUB_API_DIR,
     runtimeCfg.apiDir,
+    process.resourcesPath ? path.join(process.resourcesPath, "echosub-api") : null,
     path.resolve(__dirname, "..", "..", "echosub-api"),
     path.resolve(process.execPath, "..", "..", "..", "..", "echosub-api"),
     path.resolve(process.execPath, "..", "..", "echosub-api"),
@@ -276,6 +277,17 @@ function startStaticRendererServer(distDir) {
   });
 }
 
+function resolveAppIcon() {
+  const candidates = [
+    path.resolve(__dirname, "..", "build", "icon.ico"),
+    path.resolve(__dirname, "..", "build", "icon.png"),
+  ];
+  for (const file of candidates) {
+    if (fs.existsSync(file)) return file;
+  }
+  return undefined;
+}
+
 async function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1400,
@@ -284,6 +296,7 @@ async function createMainWindow() {
     minHeight: 640,
     backgroundColor: "#09090b",
     autoHideMenuBar: true,
+    icon: resolveAppIcon(),
     title: "EchoSub — 本地雙語字幕劇院",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),

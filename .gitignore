@@ -9,6 +9,7 @@ __pycache__/
 # Distribution / packaging
 .Python
 build/
+!echosub-desktop/build/
 develop-eggs/
 dist/
 downloads/
@@ -77,6 +78,7 @@ instance/
 
 # Sphinx documentation
 docs/_build/
+!echosub-desktop/build/
 
 # PyBuilder
 .pybuilder/
@@ -123,6 +125,7 @@ ipython_config.py
 .pdm.toml
 .pdm-python
 .pdm-build/
+!echosub-desktop/build/
 
 # PEP 582; used by e.g. github.com/David-OConnor/pyflow and github.com/pdm-project/pdm
 __pypackages__/

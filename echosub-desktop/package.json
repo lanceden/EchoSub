@@ -10,6 +10,7 @@
     "build:renderer": "vite build",
     "start": "vite build && electron .",
     "pack:win": "vite build && electron-builder --win dir",
+    "pack:zip": "vite build && electron-builder --win zip",
     "dist:win": "vite build && electron-builder --win nsis"
   },
   "dependencies": {
@@ -43,9 +44,31 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "build/icon.ico",
+      "build/icon.png",
       "package.json"
     ],
+    "extraResources": [
+      {
+        "from": "../echosub-api",
+        "to": "echosub-api",
+        "filter": [
+          "**/*",
+          "!.env",
+          "!*.db",
+          "!*.db-shm",
+          "!*.db-wal",
+          "!.jobs_cache/**",
+          "!.venv/**",
+          "!venv/**",
+          "!**/__pycache__/**",
+          "!.pytest_cache/**",
+          "!tests/**"
+        ]
+      }
+    ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         "dir"
       ],

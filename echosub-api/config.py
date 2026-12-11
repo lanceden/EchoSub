@@ -1,12 +1,15 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+ENV_FILE = Path(__file__).resolve().parent / ".env"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -18,6 +21,9 @@ class Settings(BaseSettings):
     # 也可改成 "tencent/HY-MT1.5-7B"、"google/translategemma-4b-it"（需 HF token）或 "Qwen/Qwen3-4B"
     local_model_id: str = "tencent/HY-MT1.5-1.8B"
     local_max_new_tokens: int = 512
+
+    # 是否於後端啟動時自動預載本地模型（預設關閉，避免未經確認就自動下載數 GB 權重）
+    preload_on_startup: bool = False
 
     # OpenAI 相容 API 設定（預設指向本機 Ollama）
     openai_base_url: str = "http://localhost:11434/v1"
@@ -42,6 +48,41 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+
+def is_configured(env_file: Path = ENV_FILE) -> bool:
+    """只要 .env 已建立（由使用者手動建立或透過設定視窗儲存），即視為已完成初始設定。"""
+    return env_file.is_file()
+
+
+def load_settings(env_file: Path = ENV_FILE) -> Settings:
+    return Settings(_env_file=env_file)
+
+
+def write_env_file(env_file: Path, updates: dict[str, str]) -> None:
+    """更新或寫入 .env 檔案，保留既有的註解與其他自訂環境變數。"""
+    existing_lines: list[str] = []
+    if env_file.is_file():
+        existing_lines = env_file.read_text(encoding="utf-8").splitlines()
+
+    remaining = dict(updates)
+    new_lines: list[str] = []
+    for line in existing_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            new_lines.append(line)
+            continue
+        key = stripped.split("=", 1)[0].strip()
+        if key in remaining:
+            new_lines.append(f"{key}={remaining.pop(key)}")
+        else:
+            new_lines.append(line)
+
+    for key, val in remaining.items():
+        new_lines.append(f"{key}={val}")
+
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text("\n".join(new_lines).rstrip() + "\n", encoding="utf-8")
 
 
 @lru_cache

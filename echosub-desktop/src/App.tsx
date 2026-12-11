@@ -12,6 +12,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Settings,
   Sparkles,
   Square,
   Upload,
@@ -20,6 +21,9 @@ import EchoSubPlayer from "@/components/EchoSubPlayer";
 import HistoryDrawer, {
   type HistoryJobSummary,
 } from "@/components/HistoryDrawer";
+import SettingsModal, {
+  type SavedHealthSnapshot,
+} from "@/components/SettingsModal";
 import TranscriptSidebar from "@/components/TranscriptSidebar";
 import {
   buildSrtFromCues,
@@ -40,6 +44,7 @@ type SourceTab = "youtube" | "media" | "srt";
 
 interface BackendHealth {
   online: boolean;
+  configured?: boolean;
   status?: string;
   backend?: string;
   model?: string | null;
@@ -160,10 +165,12 @@ export default function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyJobs, setHistoryJobs] = useState<HistoryJobSummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const dragDepthRef = useRef(0);
   const hasRestoredSessionRef = useRef(false);
+  const hasPromptedSetupRef = useRef(false);
 
   const readNdjsonStream = useCallback(async (res: Response) => {
     if (!res.ok || !res.body) {
@@ -492,12 +499,21 @@ export default function App() {
     });
   }, [desktop, loadLocalPathOnly, startLocalPathTranscribe]);
 
+  // 首次啟動且後端尚未設定時，自動跳出翻譯引擎設定視窗（不自動下載模型）
+  useEffect(() => {
+    if (
+      health?.online &&
+      health.configured === false &&
+      !hasPromptedSetupRef.current
+    ) {
+      hasPromptedSetupRef.current = true;
+      setSettingsOpen(true);
+    }
+  }, [health?.online, health?.configured]);
+
   // 後端尚未就緒或模型載入中時每 2 秒輪詢
   useEffect(() => {
-    const needsPoll =
-      !health ||
-      health.model_status === "loading" ||
-      health.model_status === "idle";
+    const needsPoll = !health || health.model_status === "loading";
     if (!needsPoll) return;
     const timer = window.setInterval(() => {
       void refreshHealth();
@@ -868,9 +884,11 @@ export default function App() {
       <header className="border-b border-white/10 bg-zinc-950/70 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-500/15 ring-1 ring-teal-400/30">
-              <Languages className="h-5 w-5 text-teal-400" />
-            </div>
+            <img
+              src="/icon.png"
+              alt="EchoSub"
+              className="h-9 w-9 rounded-xl shadow-sm ring-1 ring-white/10"
+            />
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-semibold tracking-tight text-white">
@@ -887,11 +905,21 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-2 rounded-full border border-white/10 bg-zinc-900/80 px-3 py-1 text-xs">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              title="點擊開啟翻譯引擎與模型設定"
+              className="flex items-center gap-2 rounded-full border border-white/10 bg-zinc-900/80 px-3 py-1 text-xs transition hover:border-teal-400/40 hover:bg-zinc-900"
+            >
               {!health ? (
                 <>
                   <Loader2 className="h-3 w-3 animate-spin text-amber-400" />
                   <span className="text-zinc-300">正在連線本地後端...</span>
+                </>
+              ) : health.configured === false ? (
+                <>
+                  <span className="h-2 w-2 rounded-full bg-amber-400" />
+                  <span className="text-amber-200">尚未設定引擎（點此設定）</span>
                 </>
               ) : health.model_status === "ready" ? (
                 <>
@@ -900,20 +928,36 @@ export default function App() {
                     {health.backend} · {health.model ?? "ready"}
                   </span>
                 </>
-              ) : health.model_status === "error" ? (
-                <>
-                  <span className="h-2 w-2 rounded-full bg-rose-400" />
-                  <span className="text-rose-300">模型載入失敗</span>
-                </>
-              ) : (
+              ) : health.model_status === "loading" ? (
                 <>
                   <Loader2 className="h-3 w-3 animate-spin text-amber-400" />
                   <span className="text-amber-200">
                     模型下載／載入中 · {health.model ?? "..."}
                   </span>
                 </>
+              ) : health.model_status === "error" ? (
+                <>
+                  <span className="h-2 w-2 rounded-full bg-rose-400" />
+                  <span className="text-rose-300">模型載入失敗（點此檢查）</span>
+                </>
+              ) : (
+                <>
+                  <span className="h-2 w-2 rounded-full bg-sky-400" />
+                  <span className="text-zinc-300">
+                    {health.backend} · 待命（{health.model ?? "尚未載入"}）
+                  </span>
+                </>
               )}
-            </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/10"
+            >
+              <Settings className="h-3.5 w-3.5 text-teal-400" />
+              設定
+            </button>
 
             {desktop && (
               <button
@@ -1321,6 +1365,21 @@ export default function App() {
         onRefresh={() => void refreshHistory()}
         onSelectJob={(job) => void handleSelectHistoryJob(job)}
         onDeleteJob={(jobId) => void handleDeleteHistoryJob(jobId)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        apiBaseUrl={API_BASE_URL}
+        isFirstRun={health?.configured === false}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={(savedHealth: SavedHealthSnapshot) => {
+          setHealth((prev) => ({
+            ...(prev ?? { online: true }),
+            ...savedHealth,
+            online: true,
+          }));
+          void refreshHealth();
+        }}
       />
     </div>
   );

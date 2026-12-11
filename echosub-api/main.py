@@ -6,7 +6,8 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from config import get_settings
+from config import ENV_FILE, get_settings, is_configured
+from routes.settings import router as settings_router
 from routes.translate import router as translate_router
 from services.jobs import JobManager
 from services.transcriber import WhisperTranscriber
@@ -20,6 +21,9 @@ for _noisy in ("httpx", "httpx2", "httpcore"):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
+    env_file: Path = getattr(app.state, "env_file", ENV_FILE)
+    app.state.env_file = env_file
+
     translator = create_translator(settings)
     base_dir = Path(__file__).resolve().parent
     jobs = JobManager(
@@ -29,22 +33,35 @@ async def lifespan(app: FastAPI):
     app.state.translator = translator
     app.state.transcriber = WhisperTranscriber(settings)
     app.state.jobs = jobs
+    app.state.warmup_task = None
 
-    async def _warmup() -> None:
-        try:
-            await translator.load()
-        except Exception:
-            logging.getLogger(__name__).exception("背景預載翻譯模型失敗")
+    configured = is_configured(env_file)
+    should_warmup = configured and (
+        settings.translator_backend == "openai" or settings.preload_on_startup
+    )
 
-    # 背景預載模型，讓 HTTP 服務立即就緒，避免重載或啟動期間前端收到 Failed to fetch
-    warmup_task = asyncio.create_task(_warmup(), name="translator-warmup")
+    if should_warmup:
+        async def _warmup() -> None:
+            try:
+                await translator.load()
+            except Exception:
+                logging.getLogger(__name__).exception("背景預載翻譯模型失敗")
+
+        # 僅在已完成設定且為 API 模式或明確開啟預載時，才於啟動背景初始化，避免未經確認就下載大型模型
+        app.state.warmup_task = asyncio.create_task(
+            _warmup(), name="translator-warmup"
+        )
+
     try:
         yield
     finally:
-        if not warmup_task.done():
+        warmup_task = getattr(app.state, "warmup_task", None)
+        if warmup_task and not warmup_task.done():
             warmup_task.cancel()
         await jobs.shutdown()
-        await translator.aclose()
+        current_translator = getattr(app.state, "translator", None)
+        if current_translator is not None:
+            await current_translator.aclose()
 
 
 settings = get_settings()
@@ -58,18 +75,22 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(settings_router)
 app.include_router(translate_router)
 
 
 @app.get("/")
 @app.get("/health")
 def health_check():
+    current_settings = get_settings()
+    env_file: Path = getattr(app.state, "env_file", ENV_FILE)
     translator = getattr(app.state, "translator", None)
     return {
         "status": "ok",
-        "backend": translator.backend_name if translator else settings.translator_backend,
+        "configured": is_configured(env_file),
+        "backend": translator.backend_name if translator else current_settings.translator_backend,
         "model": translator.model_name if translator else None,
         "model_status": translator.status if translator else "idle",
         "model_error": translator.load_error if translator else None,
-        "whisper_model": settings.whisper_model_id,
+        "whisper_model": current_settings.whisper_model_id,
     }

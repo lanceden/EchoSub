@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
   Clock,
@@ -67,6 +67,18 @@ export default function HistoryDrawer({
   const [query, setQuery] = useState("");
   const [onlyWithCues, setOnlyWithCues] = useState(true);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return jobs.filter((job) => {
@@ -84,12 +96,15 @@ export default function HistoryDrawer({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
+    <div
+      onClick={onClose}
+      className="fixed inset-x-0 top-10 bottom-0 z-50 flex justify-end bg-black/55 backdrop-blur-xs"
+    >
       <div
-        className="flex h-full w-full max-w-md flex-col border-l border-white/10 bg-zinc-950/95 shadow-2xl"
+        className="flex h-full w-full max-w-md flex-col border-l border-t border-white/[0.08] bg-[#181a24]/98 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-white/10 px-4 py-3.5">
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-3.5">
           <div className="flex items-center gap-2">
             <Clock className="h-4 w-4 text-teal-400" />
             <h2 className="text-sm font-semibold text-white">

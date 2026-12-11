@@ -61,6 +61,7 @@ export default function TranscriptSidebar({
   const [draftEn, setDraftEn] = useState("");
   const [retranslateHint, setRetranslateHint] = useState("");
   const [savingCueId, setSavingCueId] = useState<number | null>(null);
+  const listContainerRef = useRef<HTMLDivElement | null>(null);
   const activeItemRef = useRef<HTMLDivElement | null>(null);
 
   const filteredCues = useMemo(() => {
@@ -74,18 +75,36 @@ export default function TranscriptSidebar({
   }, [cues, query]);
 
   useEffect(() => {
+    const container = listContainerRef.current;
+    const item = activeItemRef.current;
     if (
       !autoScroll ||
-      !activeItemRef.current ||
+      !container ||
+      !item ||
       query.trim() ||
       editingCueId !== null
     ) {
       return;
     }
-    activeItemRef.current.scrollIntoView({
-      behavior: "smooth",
-      block: "nearest",
-    });
+
+    const containerRect = container.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+
+    if (itemRect.top < containerRect.top) {
+      container.scrollTo({
+        top: Math.max(
+          0,
+          container.scrollTop - (containerRect.top - itemRect.top) - 8,
+        ),
+        behavior: "smooth",
+      });
+    } else if (itemRect.bottom > containerRect.bottom) {
+      container.scrollTo({
+        top:
+          container.scrollTop + (itemRect.bottom - containerRect.bottom) + 8,
+        behavior: "smooth",
+      });
+    }
   }, [activeCueId, autoScroll, query, editingCueId]);
 
   const startEditing = (cue: SubtitleCue) => {
@@ -221,7 +240,10 @@ export default function TranscriptSidebar({
           )}
         </div>
 
-        <div className="flex-1 space-y-1 overflow-y-auto p-2 select-text">
+        <div
+          ref={listContainerRef}
+          className="flex-1 space-y-1 overflow-y-auto p-2 select-text"
+        >
           {filteredCues.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center px-6 text-center text-xs text-zinc-500 space-y-1.5">
               <p className="text-zinc-400">

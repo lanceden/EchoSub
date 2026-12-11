@@ -24,6 +24,18 @@ uvicorn main:app --reload --port 8000
 ## API 端點
 
 - `GET /health`：回傳服務狀態、翻譯後端、翻譯模型與 Whisper 模型。
-- `POST /youtube/translate_stream`：JSON body `{ "url": "https://youtu.be/...", "fallback_whisper": true }`，以 `application/x-ndjson` 串流回傳 `status`、`cue`、`done`、`error` 事件。
+- `GET /jobs` / `GET /jobs/latest` / `GET /jobs/by_url` / `GET /jobs/{job_id}`：查詢 SQLite 翻譯歷史紀錄與單筆任務快照（含 `can_resume` 與已翻譯 `cues`）。
+- `GET /jobs/{job_id}/stream?from_index=0`：訂閱任務 NDJSON 串流，支援從指定句數補送。
+- `POST /jobs/{job_id}/resume`：從中斷、取消或重啟時的句數斷點續譯，不重跑 Whisper 與已完成句子。
+- `DELETE /jobs/{job_id}` / `DELETE /jobs/{job_id}/record`：取消執行中任務（保留進度供續譯）或從 SQLite 永久刪除紀錄。
+- `POST /youtube/translate_stream`：JSON body `{ "url": "https://youtu.be/...", "fallback_whisper": true }`，以 `application/x-ndjson` 串流回傳 `status`、`cue`、`done`、`error` 事件（命中既有紀錄時自動重播或續譯）。
+- `POST /media/transcribe_path_stream` / `GET /media/local`：桌面端零上傳直連磁碟轉錄與影音串流（支援 `transcode=1` FFmpeg 轉碼）。
 - `POST /media/transcribe_stream`：以 `multipart/form-data` 上傳影音檔（欄位 `file`），先跑 `faster-whisper` 再串流翻譯，回傳格式同上。
 - `POST /translate_srt` / `POST /translate_srt_stream` / `POST /translate_srt_test`：上傳 `.srt` 或 `.vtt`（欄位 `file`），支援 `?source_lang=en&target_lang=zh-TW`。
+
+## 測試
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```

@@ -110,6 +110,17 @@ uvicorn main:app --reload --port 8000
 
 如果電腦沒有獨立顯卡、磁碟空間不夠，或不想在本地下載大模型，可以直接切到下方的 `openai` 模式接 Ollama 或雲端 API。
 
+### 實測效能與資源佔用
+
+以下數據於本機 **NVIDIA GeForce RTX 5070 Ti Laptop GPU（12 GB VRAM）**、Windows 11、CUDA 環境實測（預設設定：`HY-MT1.5-1.8B` 使用 `bfloat16`、`faster-whisper large-v3-turbo` 使用 `float16` + `vad_filter=True` + `beam_size=5`）：
+
+| 元件 | 磁碟權重 | VRAM 佔用 | 啟動／首句延遲 | 處理速度 |
+| --- | --- | --- | --- | --- |
+| 翻譯 `tencent/HY-MT1.5-1.8B`（`bfloat16`） | 約 3.6 GB | 約 4.0 GB（權重 + KV cache） | 首句延遲 **1.66 秒**（模型熱身後） | 平均 **1.21 秒／句**（約 **0.82 句／秒**，10 句技術英文串流實測） |
+| 語音 `faster-whisper large-v3-turbo`（`float16`） | 約 1.6 GB | 載入 **2.1 GB**、轉錄峰值 **2.3 GB**（延遲載入，平常不佔用） | 冷載入 **3.83 秒** | **19.1× 即時速度**（43 秒英文語音耗時 2.25 秒） |
+
+- 兩者同時常駐合計約 **6.3 GB VRAM**（建議 **8 GB 以上 VRAM** 獨顯）；若顯卡記憶體不足或僅有 CPU，建議改用下方 `TRANSLATOR_BACKEND=openai` 接本機 Ollama（量化版模型）或雲端 API。
+
 #### 切換翻譯模型或改接 API
 
 修改 `echosub-api/.env` 即可：
@@ -143,10 +154,16 @@ LOCAL_MODEL_ID=tencent/HY-MT1.5-1.8B
 | Method | Path | 說明 |
 | --- | --- | --- |
 | `GET` | `/health` | 檢查服務狀態與目前使用的翻譯／Whisper 模型 |
-| `GET` | `/jobs` | 列出 SQLite（`echosub-api/echosub.db`）中所有翻譯歷史紀錄（支援 `q` 搜尋） |
-| `DELETE` | `/jobs/{job_id}/record` | 從 SQLite 刪除單筆歷史紀錄（不刪除本機原始影片檔） |
-| `POST` | `/youtube/translate_stream` | 傳入 `{ "url": "..." }`，自動抓字幕（無字幕時改跑 Whisper），以 NDJSON 串流回傳進度與雙語字幕 |
-| `POST` | `/media/transcribe_path_stream` | 桌面端專用：傳入 `{ "file_path": "..." }`，零上傳直連磁碟執行 Whisper 與雙語翻譯（自動命中既有 SQLite 紀錄） |
+| `GET` | `/jobs` | 列出 SQLite（`echosub-api/echosub.db`）中所有翻譯歷史紀錄（支援 `q` 搜尋與 `limit`） |
+| `GET` | `/jobs/latest` | 取得最新一筆任務摘要 |
+| `GET` | `/jobs/by_url` | 依影片網址查找既有任務（供前端／擴充套件重連） |
+| `GET` | `/jobs/{job_id}` | 取得單筆任務完整快照（含已翻譯的所有 `cues` 與 `can_resume` 狀態） |
+| `GET` | `/jobs/{job_id}/stream` | 訂閱任務 NDJSON 串流，支援 `?from_index=N` 補送斷線後的字幕 |
+| `POST` | `/jobs/{job_id}/resume` | **斷點續譯**：從上次中斷、取消或後端重啟時的句數繼續翻譯，不重跑 Whisper 也不重翻已完成句子 |
+| `DELETE` | `/jobs/{job_id}` | 取消執行中的任務（保留已翻譯句數與原文段落，供後續 `resume`） |
+| `DELETE` | `/jobs/{job_id}/record` | 從 SQLite 永久刪除單筆歷史紀錄（不刪除本機原始影片檔） |
+| `POST` | `/youtube/translate_stream` | 傳入 `{ "url": "..." }`，自動抓字幕（無字幕時改跑 Whisper），以 NDJSON 串流回傳進度與雙語字幕（命中既有紀錄時自動重播或續譯） |
+| `POST` | `/media/transcribe_path_stream` | 桌面端專用：傳入 `{ "file_path": "..." }`，零上傳直連磁碟執行 Whisper 與雙語翻譯（命中既有紀錄時自動重播或續譯） |
 | `GET` | `/media/local` | 桌面端專用：串流本機影音檔（支援 HTTP Range 與 `transcode=1` FFmpeg 相容轉碼） |
 | `POST` | `/media/transcribe_stream` | 網頁端上傳本地影片或音檔（欄位 `file`），跑 Whisper 辨識後以 NDJSON 串流回傳雙語字幕 |
 | `POST` | `/translate_srt` | 上傳 `.srt` 或 `.vtt`，整份翻完回傳 JSON |
@@ -154,3 +171,21 @@ LOCAL_MODEL_ID=tencent/HY-MT1.5-1.8B
 | `POST` | `/translate_srt_test` | 只翻前 `max_seconds` 秒（預設 10 秒），方便快速測試模型 |
 
 翻譯 API 皆支援指定 `source_lang` 與 `target_lang`（預設 `en` → `zh-TW`，並透過 OpenCC 轉為台灣常用繁體詞彙）；翻譯結果與影片名稱／路徑會逐句永久保存於本機 SQLite（`echosub-api/echosub.db`）。
+
+### 斷點續譯（Resume）機制
+
+- **逐句持久化**：取得原始字幕／Whisper 轉錄段落（`source_entries`）後立即寫入 SQLite，後續每翻完一句就即時寫入 `cues`。
+- **中斷與重啟恢復**：手動呼叫 `DELETE /jobs/{job_id}` 取消任務、發生錯誤或後端意外重啟時，未完成的任務會轉為 `cancelled`／`error` 並標記 `can_resume: true`，已翻好的句子全部保留。
+- **兩種續譯方式**：
+  1. 明確呼叫 `POST /jobs/{job_id}/resume`，後端直接從 `len(cues)` 繼續翻譯並串流後續事件，不重跑 Whisper。
+  2. 直接再次對相同網址呼叫 `POST /youtube/translate_stream` 或對相同本機檔案呼叫 `POST /media/transcribe_path_stream`，後端會自動偵測既有可續譯任務，先補送已完成字幕再接著翻譯剩餘段落。
+
+## 測試與 CI
+
+後端單元與 API 測試位於 `echosub-api/tests/`（涵蓋字幕解析、SQLite 持久化、任務生命週期與斷點續譯 API），並透過 `.github/workflows/ci.yml` 在每次 push / PR 自動執行後端測試與前端型別／建置檢查：
+
+```bash
+cd echosub-api
+python -m pip install -r requirements-dev.txt
+pytest
+```

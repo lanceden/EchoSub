@@ -1,0 +1,147 @@
+import asyncio
+from pathlib import Path
+
+from services.db import JobDatabase
+from services.jobs import JobManager, TranslationJob
+
+
+def test_job_database_crud_and_search(tmp_path: Path):
+    db = JobDatabase(tmp_path / "test.db")
+    try:
+        db.upsert_job(
+            job_id="job-1",
+            kind="media",
+            source_label="/videos/lecture_01.mkv",
+            video_url="/jobs/job-1/media",
+            media_path="/videos/lecture_01.mkv",
+            remote_stream_url=None,
+            remote_headers={},
+            remote_is_hls=False,
+            source_lang="en",
+            target_lang="zh-TW",
+            status="cancelled",
+            stage="cancelled",
+            message="已停止",
+            total=2,
+            error=None,
+            created_at=100.0,
+            updated_at=105.0,
+            source_entries=[
+                {"index": 1, "start": "00:00:01,000", "end": "00:00:02,000", "text": "One"},
+                {"index": 2, "start": "00:00:02,500", "end": "00:00:04,000", "text": "Two"},
+            ],
+        )
+        db.upsert_cue(
+            "job-1",
+            {
+                "index": 1,
+                "start_ms": 1000,
+                "end_ms": 2000,
+                "start": "00:00:01,000",
+                "end": "00:00:02,000",
+                "zh": "一",
+                "en": "One",
+            },
+            106.0,
+        )
+
+        summaries = db.list_job_summaries(query="lecture_01")
+        assert len(summaries) == 1
+        assert summaries[0]["job_id"] == "job-1"
+        assert summaries[0]["completed"] == 1
+        assert summaries[0]["total"] == 2
+        assert summaries[0]["can_resume"] is True
+
+        assert db.list_job_summaries(query="nonexistent") == []
+        assert db.delete_job("job-1") is True
+        assert db.has_job("job-1") is False
+    finally:
+        db.close()
+
+
+def test_job_manager_restart_recovery_and_resume(tmp_path: Path):
+    db_path = tmp_path / "echosub.db"
+
+    async def scenario():
+        # 1) 模擬任務執行一半時後端中斷（DB 中仍為 running，僅完成第 1 句）
+        db = JobDatabase(db_path)
+        db.upsert_job(
+            job_id="abc123",
+            kind="youtube",
+            source_label="https://youtu.be/KrRD7r7y7NY",
+            video_url="https://youtu.be/KrRD7r7y7NY",
+            media_path=None,
+            remote_stream_url=None,
+            remote_headers={},
+            remote_is_hls=False,
+            source_lang="en",
+            target_lang="zh-TW",
+            status="running",
+            stage="translating",
+            message="即時翻譯中 (1/3)",
+            total=3,
+            error=None,
+            created_at=100.0,
+            updated_at=101.0,
+            source_entries=[
+                {"index": 1, "start": "00:00:01,000", "end": "00:00:02,000", "text": "Line 1"},
+                {"index": 2, "start": "00:00:02,500", "end": "00:00:03,500", "text": "Line 2"},
+                {"index": 3, "start": "00:00:04,000", "end": "00:00:05,000", "text": "Line 3"},
+            ],
+        )
+        db.upsert_cue(
+            "abc123",
+            {
+                "index": 1,
+                "start_ms": 1000,
+                "end_ms": 2000,
+                "start": "00:00:01,000",
+                "end": "00:00:02,000",
+                "zh": "第 1 句",
+                "en": "Line 1",
+            },
+            101.0,
+        )
+        db.close()
+
+        # 2) 重啟 JobManager：running 應自動還原為 cancelled 且 can_resume=True
+        manager = JobManager(db_path=db_path)
+        try:
+            job = manager.get_job("abc123")
+            assert job is not None
+            assert job.status == "cancelled"
+            assert job.can_resume is True
+            assert len(job.cues) == 1
+
+            # 3) 執行 resume，只翻譯剩餘的第 2、3 句
+            translated_indices: list[int] = []
+
+            async def resume_runner(target: TranslationJob) -> None:
+                for idx in range(len(target.cues), len(target.source_entries)):
+                    src = target.source_entries[idx]
+                    translated_indices.append(src["index"])
+                    await target.add_cue(
+                        {
+                            "index": src["index"],
+                            "total": len(target.source_entries),
+                            "start_ms": idx * 1000,
+                            "end_ms": (idx + 1) * 1000,
+                            "start": src["start"],
+                            "end": src["end"],
+                            "zh": f"第 {src['index']} 句",
+                            "en": src["text"],
+                        }
+                    )
+
+            manager.resume_job(job, resume_runner)
+            assert job._task is not None
+            await job._task
+
+            assert translated_indices == [2, 3]
+            assert job.status == "done"
+            assert job.can_resume is False
+            assert len(job.cues) == 3
+        finally:
+            await manager.shutdown()
+
+    asyncio.run(scenario())

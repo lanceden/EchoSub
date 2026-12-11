@@ -1,0 +1,8 @@
+# 輕量測試相依套件（不需下載 PyTorch / Whisper 權重即可執行單元與 API 測試）
+fastapi>=0.115
+httpx>=0.28
+numpy>=1.26
+opencc-python-reimplemented>=0.1.7
+pydantic-settings>=2.8
+python-multipart>=0.0.20
+pytest>=8.3

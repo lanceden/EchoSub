@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
+  ChevronDown,
   Download,
   FileText,
   Film,
@@ -51,6 +52,7 @@ const API_BASE_URL =
 const STORAGE_KEY = "echosub.desktop.activeJob.v1";
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const SIDEBAR_STORAGE_KEY = "echosub.desktop.sidebarOpen.v1";
+const RECENT_HISTORY_STORAGE_KEY = "echosub.desktop.recentHistoryOpen.v1";
 
 type SourceTab = "youtube" | "media" | "srt";
 
@@ -200,6 +202,26 @@ export default function App() {
       return true;
     }
   });
+  const [recentHistoryOpen, setRecentHistoryOpen] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(RECENT_HISTORY_STORAGE_KEY);
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+
+  const toggleRecentHistory = useCallback(() => {
+    setRecentHistoryOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(RECENT_HISTORY_STORAGE_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
 
   const toggleSidebar = useCallback(() => {
     setSidebarOpen((prev) => {
@@ -1540,9 +1562,19 @@ export default function App() {
             {/* Recent History List (AGY Projects-style list) */}
             <div className="mt-5 flex min-h-0 flex-1 flex-col overflow-hidden">
               <div className="mb-1.5 flex items-center justify-between px-2.5">
-                <span className="text-[11px] font-medium tracking-wide text-[#6e7389]">
-                  最近紀錄
-                </span>
+                <button
+                  type="button"
+                  onClick={toggleRecentHistory}
+                  aria-expanded={recentHistoryOpen}
+                  className="flex items-center gap-1 text-[11px] font-medium tracking-wide text-[#6e7389] transition hover:text-[#c8cce0]"
+                >
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                      recentHistoryOpen ? "" : "-rotate-90"
+                    }`}
+                  />
+                  <span>最近紀錄</span>
+                </button>
                 {completedHistoryJobs.length > 0 && (
                   <button
                     type="button"
@@ -1554,36 +1586,38 @@ export default function App() {
                 )}
               </div>
 
-              <div className="flex-1 space-y-0.5 overflow-y-auto pr-0.5">
-                {completedHistoryJobs.length === 0 ? (
-                  <p className="px-2.5 py-1.5 text-[11px] text-[#63687e]">
-                    尚無已完成的翻譯紀錄
-                  </p>
-                ) : (
-                  completedHistoryJobs.slice(0, 8).map((job) => (
-                    <button
-                      key={job.job_id}
-                      type="button"
-                      onClick={() => void handleSelectHistoryJob(job)}
-                      title={
-                        job.file_name !== job.source_label
-                          ? `${job.file_name}\n${job.source_label}`
-                          : job.file_name
-                      }
-                      className={`group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-                        activeJobId === job.job_id
-                          ? "bg-white/[0.09] text-white"
-                          : "text-[#9ca1b6] hover:bg-white/[0.05] hover:text-[#e4e6f0]"
-                      }`}
-                    >
-                      <span className="truncate">{job.file_name}</span>
-                      <span className="shrink-0 font-mono text-[10px] text-[#686d82] group-hover:text-[#969bb0]">
-                        {job.completed}
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
+              {recentHistoryOpen && (
+                <div className="flex-1 space-y-0.5 overflow-y-auto pr-0.5">
+                  {completedHistoryJobs.length === 0 ? (
+                    <p className="px-2.5 py-1.5 text-[11px] text-[#63687e]">
+                      尚無已完成的翻譯紀錄
+                    </p>
+                  ) : (
+                    completedHistoryJobs.map((job) => (
+                      <button
+                        key={job.job_id}
+                        type="button"
+                        onClick={() => void handleSelectHistoryJob(job)}
+                        title={
+                          job.file_name !== job.source_label
+                            ? `${job.file_name}\n${job.source_label}`
+                            : job.file_name
+                        }
+                        className={`group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                          activeJobId === job.job_id
+                            ? "bg-white/[0.09] text-white"
+                            : "text-[#9ca1b6] hover:bg-white/[0.05] hover:text-[#e4e6f0]"
+                        }`}
+                      >
+                        <span className="truncate">{job.file_name}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-[#686d82] group-hover:text-[#969bb0]">
+                          {job.completed}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Bottom Pinned Engine Status */}

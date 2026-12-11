@@ -52,7 +52,7 @@ jobs:
         working-directory: echosub-desktop
         run: |
           pnpm build:renderer
-          pnpm exec electron-builder --win zip -c.win.signAndEditExecutable=true
+          pnpm exec electron-builder --win zip --publish never --config.win.signAndEditExecutable=true
 
       - name: Prepare release assets
         shell: pwsh

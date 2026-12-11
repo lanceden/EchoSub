@@ -73,10 +73,11 @@ interface StoredSession {
 }
 
 interface StreamEvent {
-  type: "job" | "media" | "status" | "cue" | "done" | "cancelled" | "error";
+  type: "job" | "meta" | "media" | "status" | "cue" | "done" | "cancelled" | "error";
   job_id?: string;
   kind?: SourceTab;
   source_label?: string;
+  file_name?: string;
   video_url?: string | null;
   is_hls?: boolean;
   can_resume?: boolean;
@@ -299,6 +300,18 @@ export default function App() {
               setActiveUrl(resolvedUrl);
             }
           }
+        } else if (event.type === "meta" && event.file_name) {
+          const targetJobId = event.job_id ?? currentJobIdRef.current;
+          const resolvedName = event.file_name;
+          if (targetJobId) {
+            setHistoryJobs((prev) =>
+              prev.map((item) =>
+                item.job_id === targetJobId
+                  ? { ...item, file_name: resolvedName }
+                  : item,
+              ),
+            );
+          }
         } else if (event.type === "media" && event.video_url) {
           const resolvedUrl = event.video_url.startsWith("http")
             ? event.video_url
@@ -428,6 +441,8 @@ export default function App() {
     }
   }, []);
 
+  const titleBackfillTriggeredRef = useRef(false);
+
   const refreshHistory = useCallback(async () => {
     setHistoryLoading(true);
     try {
@@ -436,7 +451,31 @@ export default function App() {
       });
       if (!res.ok) return;
       const data = (await res.json()) as { jobs?: HistoryJobSummary[] };
-      setHistoryJobs(data.jobs ?? []);
+      const list = data.jobs ?? [];
+      setHistoryJobs(list);
+
+      const hasUntitledUrl = list.some(
+        (job) =>
+          job.source_label.startsWith("http") &&
+          (!job.file_name ||
+            job.file_name === job.source_label ||
+            job.file_name.startsWith("http")),
+      );
+      if (hasUntitledUrl && !titleBackfillTriggeredRef.current) {
+        titleBackfillTriggeredRef.current = true;
+        void fetch(`${API_BASE_URL}/jobs/refresh_titles`, {
+          method: "POST",
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((refreshed: { updated?: number; jobs?: HistoryJobSummary[] } | null) => {
+            if (refreshed?.jobs && (refreshed.updated ?? 0) > 0) {
+              setHistoryJobs(refreshed.jobs);
+            }
+          })
+          .catch(() => {
+            // ignore background title backfill error
+          });
+      }
     } catch {
       // ignore offline error
     } finally {
@@ -1526,7 +1565,11 @@ export default function App() {
                       key={job.job_id}
                       type="button"
                       onClick={() => void handleSelectHistoryJob(job)}
-                      title={job.file_name}
+                      title={
+                        job.file_name !== job.source_label
+                          ? `${job.file_name}\n${job.source_label}`
+                          : job.file_name
+                      }
                       className={`group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
                         activeJobId === job.job_id
                           ? "bg-white/[0.09] text-white"

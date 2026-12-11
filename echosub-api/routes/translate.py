@@ -25,6 +25,7 @@ from services.youtube import (
     download_youtube_audio,
     extract_stream_info,
     extract_youtube_id,
+    fetch_url_title,
     fetch_youtube_subtitles,
 )
 
@@ -190,6 +191,39 @@ async def list_jobs(
     """列出 SQLite 中所有翻譯歷史紀錄（依最近更新排序，支援關鍵字搜尋）。"""
     jobs = _get_jobs(request)
     return {"jobs": jobs.list_jobs(query=q, limit=limit)}
+
+
+async def backfill_url_titles(jobs: JobManager, *, concurrency: int = 3) -> int:
+    """為尚未取得頁面標題的既有 URL 任務補抓標題並寫回 SQLite。"""
+    pending = jobs.get_jobs_needing_title()
+    if not pending:
+        return 0
+
+    sem = asyncio.Semaphore(max(1, concurrency))
+    updated = 0
+
+    async def _one(job: TranslationJob) -> None:
+        nonlocal updated
+        async with sem:
+            try:
+                title = await fetch_url_title(job.source_label, allow_ytdlp=True)
+                if title:
+                    await job.set_title(title)
+                    if jobs.update_job_title(job.job_id, title):
+                        updated += 1
+            except Exception:
+                pass
+
+    await asyncio.gather(*(_one(j) for j in pending), return_exceptions=True)
+    return updated
+
+
+@router.post("/jobs/refresh_titles")
+async def refresh_job_titles(request: Request):
+    """補抓所有尚未取得頁面標題的 URL 任務標題。"""
+    jobs = _get_jobs(request)
+    updated = await backfill_url_titles(jobs)
+    return {"updated": updated, "jobs": jobs.list_jobs()}
 
 
 @router.get("/jobs/latest")
@@ -647,7 +681,27 @@ async def youtube_translate_stream(
                 job.set_status(msg, stage="downloading"),
             )
 
+        async def _apply_resolved_title(raw_title: str | None) -> None:
+            cleaned = (raw_title or "").strip()
+            if (
+                cleaned
+                and cleaned != body.url.strip()
+                and not cleaned.startswith(("http://", "https://"))
+            ):
+                await job.set_title(cleaned)
+                jobs.update_job_title(job.job_id, cleaned)
+
+        title_task: asyncio.Task[None] | None = None
         if is_youtube:
+            async def _fetch_and_apply_yt_title() -> None:
+                try:
+                    title = await fetch_url_title(body.url)
+                    await _apply_resolved_title(title)
+                except Exception:
+                    pass
+
+            title_task = asyncio.create_task(_fetch_and_apply_yt_title())
+
             if not body.force_whisper:
                 await job.set_status("正在擷取 YouTube 字幕...", stage="fetching")
                 try:
@@ -684,6 +738,23 @@ async def youtube_translate_stream(
             # 1) 只解析串流直連網址（不下載整部影片），立即讓前端開播
             await job.set_status("正在解析線上影片串流網址...", stage="fetching")
             info = await extract_stream_info(body.url, preferred_lang=src)
+            resolved_title = info.get("title")
+            if (
+                resolved_title
+                and str(resolved_title).strip() != body.url.strip()
+                and not str(resolved_title).strip().startswith(("http://", "https://"))
+            ):
+                await _apply_resolved_title(str(resolved_title))
+            else:
+                async def _fetch_and_apply_generic_title() -> None:
+                    try:
+                        title = await fetch_url_title(body.url)
+                        await _apply_resolved_title(title)
+                    except Exception:
+                        pass
+
+                title_task = asyncio.create_task(_fetch_and_apply_generic_title())
+
             stream_url = info.get("stream_url")
             is_hls = bool(info.get("is_hls"))
             headers = info.get("headers") or {}
@@ -738,15 +809,22 @@ async def youtube_translate_stream(
         if not entries:
             raise RuntimeError("未能取得任何字幕內容")
 
-        await _run_translation_into_job(
-            job,
-            entries,
-            translator,
-            jobs=jobs,
-            source_lang=detected_lang,
-            target_lang=tgt,
-            context_window=settings.context_window,
-        )
+        try:
+            await _run_translation_into_job(
+                job,
+                entries,
+                translator,
+                jobs=jobs,
+                source_lang=detected_lang,
+                target_lang=tgt,
+                context_window=settings.context_window,
+            )
+        finally:
+            if title_task is not None and not title_task.done():
+                try:
+                    await asyncio.wait_for(title_task, timeout=2.0)
+                except Exception:
+                    title_task.cancel()
 
     job = jobs.create_job(
         kind="youtube" if is_youtube else "media",

@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 import uuid
 
-from services.db import JobDatabase
+from services.db import JobDatabase, _extract_file_name
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +19,7 @@ class TranslationJob:
     job_id: str
     kind: str  # "youtube" | "media" | "srt"
     source_label: str
+    file_name: str | None = None
     video_url: str | None = None
     media_path: str | None = None
     remote_stream_url: str | None = None
@@ -47,11 +48,18 @@ class TranslationJob:
             and self.status in {"cancelled", "error"}
         )
 
+    @property
+    def display_name(self) -> str:
+        if self.file_name and self.file_name.strip():
+            return self.file_name.strip()
+        return _extract_file_name(self.kind, self.source_label, self.media_path)
+
     def to_summary(self) -> dict:
         return {
             "job_id": self.job_id,
             "kind": self.kind,
             "source_label": self.source_label,
+            "file_name": self.display_name,
             "video_url": self.video_url,
             "is_hls": self.remote_is_hls,
             "status": self.status,
@@ -65,6 +73,16 @@ class TranslationJob:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
+
+    async def set_title(self, title: str) -> None:
+        cleaned = title.strip()
+        if not cleaned:
+            return
+        async with self._cond:
+            if self.file_name == cleaned:
+                return
+            self.file_name = cleaned
+            self._cond.notify_all()
 
     async def set_media(
         self,
@@ -315,8 +333,33 @@ class JobManager:
         items = sorted(self._jobs.values(), key=lambda j: j.updated_at, reverse=True)
         if query and query.strip():
             q = query.strip().lower()
-            items = [j for j in items if q in j.source_label.lower()]
+            items = [
+                j
+                for j in items
+                if q in j.source_label.lower() or q in j.display_name.lower()
+            ]
         return [j.to_summary() for j in items[:limit]]
+
+    def update_job_title(self, job_id: str, title: str) -> bool:
+        cleaned = title.strip()
+        if not cleaned:
+            return False
+        job = self._jobs.get(job_id)
+        if job is not None:
+            job.file_name = cleaned
+        updated_db = self._db.update_file_name(job_id, cleaned) if self._db else False
+        return (job is not None) or updated_db
+
+    def get_jobs_needing_title(self) -> list[TranslationJob]:
+        result: list[TranslationJob] = []
+        for job in self._jobs.values():
+            src = job.source_label.strip()
+            if not src.startswith(("http://", "https://")):
+                continue
+            current = (job.file_name or "").strip()
+            if not current or current == src or current.startswith(("http://", "https://")):
+                result.append(job)
+        return result
 
     async def delete_job_record(self, job_id: str) -> bool:
         """取消運行中的任務並從 SQLite 永久刪除紀錄（不刪除使用者原始影片檔）。"""
@@ -416,6 +459,7 @@ class JobManager:
         cursor = max(0, from_index)
         last_message: str | None = None
         last_video_url: str | None = job.video_url
+        last_file_name: str = job.display_name
 
         yield self._ndjson(
             {
@@ -434,6 +478,17 @@ class JobManager:
                 total = job.total
                 error = job.error
                 video_url = job.video_url
+                file_name = job.display_name
+
+            if file_name and file_name != last_file_name:
+                last_file_name = file_name
+                yield self._ndjson(
+                    {
+                        "type": "meta",
+                        "job_id": job.job_id,
+                        "file_name": file_name,
+                    }
+                )
 
             if video_url and video_url != last_video_url:
                 last_video_url = video_url
@@ -493,6 +548,7 @@ class JobManager:
                     and job.status == "running"
                     and job.message == last_message
                     and job.video_url == last_video_url
+                    and job.display_name == last_file_name
                 ):
                     await job._cond.wait()
 
@@ -520,6 +576,7 @@ class JobManager:
                 job_id=job_id,
                 kind=data["kind"],
                 source_label=data["source_label"],
+                file_name=data.get("file_name") or None,
                 video_url=data["video_url"],
                 media_path=data["media_path"],
                 remote_stream_url=data["remote_stream_url"],
@@ -553,6 +610,7 @@ class JobManager:
                 job_id=job.job_id,
                 kind=job.kind,
                 source_label=job.source_label,
+                file_name=job.file_name,
                 video_url=job.video_url,
                 media_path=job.media_path,
                 remote_stream_url=job.remote_stream_url,

@@ -120,6 +120,7 @@ class JobDatabase:
         job_id: str,
         kind: str,
         source_label: str,
+        file_name: str | None = None,
         video_url: str | None,
         media_path: str | None,
         remote_stream_url: str | None,
@@ -137,7 +138,11 @@ class JobDatabase:
         last_position_ms: int | None = None,
         source_entries: list[dict[str, Any]] | None = None,
     ) -> None:
-        file_name = _extract_file_name(kind, source_label, media_path)
+        resolved_file_name = (
+            file_name.strip()
+            if file_name and file_name.strip()
+            else _extract_file_name(kind, source_label, media_path)
+        )
         pos_ms = max(0, int(last_position_ms)) if last_position_ms is not None else 0
         with self._lock:
             self._conn.execute(
@@ -174,7 +179,7 @@ class JobDatabase:
                     job_id,
                     kind,
                     source_label,
-                    file_name,
+                    resolved_file_name,
                     video_url,
                     media_path,
                     remote_stream_url,
@@ -443,6 +448,18 @@ class JobDatabase:
             cur = self._conn.execute(
                 "UPDATE jobs SET last_position_ms = ? WHERE job_id = ?",
                 (pos, job_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def update_file_name(self, job_id: str, file_name: str) -> bool:
+        cleaned = file_name.strip()
+        if not cleaned:
+            return False
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE jobs SET file_name = ? WHERE job_id = ?",
+                (cleaned, job_id),
             )
             self._conn.commit()
             return cur.rowcount > 0

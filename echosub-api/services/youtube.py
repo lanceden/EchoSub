@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import html
 import logging
 import re
 from pathlib import Path
@@ -387,3 +388,137 @@ async def download_media_from_url(
     return await asyncio.to_thread(
         _download_media_sync, url, output_dir, stem, preferred_lang, on_progress
     )
+
+
+_OG_TITLE_PATTERNS = (
+    re.compile(
+        r"""<meta\b[^>]*\b(?:property|name)\s*=\s*["'](?:og:title|twitter:title|title)["'][^>]*\bcontent\s*=\s*["']([^"']+)["']""",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"""<meta\b[^>]*\bcontent\s*=\s*["']([^"']+)["'][^>]*\b(?:property|name)\s*=\s*["'](?:og:title|twitter:title|title)["']""",
+        re.IGNORECASE,
+    ),
+)
+_HTML_TITLE_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_GENERIC_TITLES = {
+    "youtube",
+    "ok.ru",
+    "odnoklassniki",
+    "just a moment...",
+    "attention required! | cloudflare",
+    "access denied",
+    "403 forbidden",
+    "404 not found",
+}
+_DEFAULT_TITLE_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+}
+
+
+def _clean_page_title(raw: str | None, url: str = "") -> str | None:
+    if not raw:
+        return None
+    title = html.unescape(str(raw))
+    title = re.sub(r"\s+", " ", title).strip()
+    if title.endswith(" - YouTube"):
+        title = title[: -len(" - YouTube")].strip()
+    if not title or title == url.strip() or title.startswith(("http://", "https://")):
+        return None
+    if title.lower() in _GENERIC_TITLES:
+        return None
+    return title
+
+
+def _extract_html_title(html_text: str, url: str = "") -> str | None:
+    for pattern in _OG_TITLE_PATTERNS:
+        m = pattern.search(html_text)
+        if m:
+            cleaned = _clean_page_title(m.group(1), url)
+            if cleaned:
+                return cleaned
+    m = _HTML_TITLE_RE.search(html_text)
+    if m:
+        return _clean_page_title(m.group(1), url)
+    return None
+
+
+def _extract_ytdlp_title_sync(url: str) -> str | None:
+    import yt_dlp
+
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "skip_download": True,
+        "extract_flat": "in_playlist",
+    }
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+    if isinstance(info, dict):
+        return _clean_page_title(info.get("title"), url)
+    return None
+
+
+async def fetch_url_title(url: str, *, allow_ytdlp: bool = False) -> str | None:
+    """嘗試取得線上影片網址的頁面標題（YouTube oEmbed -> HTML title/og:title -> 可選 yt-dlp）。"""
+    import httpx
+
+    target = url.strip()
+    if not target.startswith(("http://", "https://")):
+        return None
+
+    # 1) YouTube 優先走官方 oEmbed（免 API key、極快且不受地區或語系干擾）
+    if extract_youtube_id(target):
+        try:
+            async with httpx.AsyncClient(follow_redirects=True, timeout=6.0) as client:
+                resp = await client.get(
+                    "https://www.youtube.com/oembed",
+                    params={"url": target, "format": "json"},
+                )
+                if resp.is_success:
+                    data = resp.json()
+                    title = _clean_page_title(data.get("title"), target)
+                    if title:
+                        return title
+        except Exception:
+            logger.debug("YouTube oEmbed 取得標題失敗: %s", target, exc_info=True)
+
+    # 2) 輕量抓網頁前 128KB HTML 解析 og:title / <title>
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=8.0) as client:
+            async with client.stream(
+                "GET", target, headers=_DEFAULT_TITLE_HEADERS
+            ) as resp:
+                content_type = (resp.headers.get("content-type") or "").lower()
+                if resp.is_success and (not content_type or "html" in content_type):
+                    chunks: list[bytes] = []
+                    total_bytes = 0
+                    async for chunk in resp.aiter_bytes(16 * 1024):
+                        chunks.append(chunk)
+                        total_bytes += len(chunk)
+                        if total_bytes >= 128 * 1024:
+                            break
+                    raw_bytes = b"".join(chunks)
+                    encoding = resp.encoding or "utf-8"
+                    html_text = raw_bytes.decode(encoding, errors="replace")
+                    title = _extract_html_title(html_text, target)
+                    if title:
+                        return title
+    except Exception:
+        logger.debug("抓取網頁 HTML 標題失敗: %s", target, exc_info=True)
+
+    # 3) 必要時才回退 yt-dlp 擷取 metadata
+    if allow_ytdlp:
+        try:
+            return await asyncio.to_thread(_extract_ytdlp_title_sync, target)
+        except Exception:
+            logger.debug("yt-dlp 取得標題失敗: %s", target, exc_info=True)
+
+    return None

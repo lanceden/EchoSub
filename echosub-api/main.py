@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from config import ENV_FILE, get_data_dir, get_settings, is_configured
 from routes.settings import router as settings_router
-from routes.translate import router as translate_router
+from routes.translate import backfill_url_titles, router as translate_router
 from services.jobs import JobManager
 from services.transcriber import WhisperTranscriber
 from services.translator import create_translator
@@ -60,6 +60,26 @@ async def lifespan(app: FastAPI):
     app.state.transcriber = WhisperTranscriber(settings)
     app.state.jobs = jobs
     app.state.warmup_task = None
+    app.state.title_backfill_task = None
+
+    if jobs.get_jobs_needing_title():
+        async def _backfill_titles() -> None:
+            try:
+                updated = await backfill_url_titles(jobs)
+                if updated:
+                    logging.getLogger(__name__).info(
+                        "已自動補抓 %d 筆 URL 歷史紀錄的頁面標題", updated
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logging.getLogger(__name__).debug(
+                    "背景補抓 URL 頁面標題失敗", exc_info=True
+                )
+
+        app.state.title_backfill_task = asyncio.create_task(
+            _backfill_titles(), name="url-title-backfill"
+        )
 
     configured = is_configured(env_file)
     should_warmup = configured and (
@@ -82,9 +102,10 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        warmup_task = getattr(app.state, "warmup_task", None)
-        if warmup_task and not warmup_task.done():
-            warmup_task.cancel()
+        for task_attr in ("warmup_task", "title_backfill_task"):
+            bg_task = getattr(app.state, task_attr, None)
+            if bg_task and not bg_task.done():
+                bg_task.cancel()
         await jobs.shutdown()
         current_translator = getattr(app.state, "translator", None)
         if current_translator is not None:

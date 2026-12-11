@@ -199,6 +199,11 @@ export default function HistoryDrawer({
                     <button
                       type="button"
                       onClick={() => onSelectJob(job)}
+                      title={
+                        isUrl && job.file_name !== job.source_label
+                          ? `${job.file_name}\n${job.source_label}`
+                          : job.file_name || job.source_label
+                      }
                       className="min-w-0 flex-1 text-left space-y-1"
                     >
                       <div className="flex items-center gap-1.5">

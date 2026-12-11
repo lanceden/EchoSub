@@ -145,3 +145,72 @@ def test_job_manager_restart_recovery_and_resume(tmp_path: Path):
             await manager.shutdown()
 
     asyncio.run(scenario())
+
+
+def test_url_title_extraction_and_persistence(tmp_path: Path):
+    from services.youtube import _clean_page_title, _extract_html_title
+
+    assert (
+        _extract_html_title(
+            '<html><head><meta property="og:title" content="My &amp; Video"><title>Fallback - YouTube</title></head></html>',
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        )
+        == "My & Video"
+    )
+    assert (
+        _extract_html_title(
+            "<html><head><title>  Demo Talk - YouTube </title></head></html>",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        )
+        == "Demo Talk"
+    )
+    assert _clean_page_title("YouTube", "https://www.youtube.com/watch?v=abc") is None
+    assert _clean_page_title("https://ok.ru/video/123", "https://ok.ru/video/123") is None
+
+    db_path = tmp_path / "titles.db"
+    db = JobDatabase(db_path)
+    db.upsert_job(
+        job_id="url-1",
+        kind="youtube",
+        source_label="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        video_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        media_path=None,
+        remote_stream_url=None,
+        remote_headers={},
+        remote_is_hls=False,
+        source_lang="en",
+        target_lang="zh-TW",
+        status="done",
+        stage="done",
+        message="done",
+        total=1,
+        error=None,
+        created_at=100.0,
+        updated_at=200.0,
+    )
+    db.close()
+
+    manager = JobManager(db_path=db_path)
+    try:
+        pending = manager.get_jobs_needing_title()
+        assert [j.job_id for j in pending] == ["url-1"]
+
+        assert manager.update_job_title("url-1", "Never Gonna Give You Up") is True
+        assert manager.get_jobs_needing_title() == []
+
+        summaries = manager.list_jobs()
+        assert summaries[0]["file_name"] == "Never Gonna Give You Up"
+        assert summaries[0]["source_label"] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        assert summaries[0]["updated_at"] == 200.0
+    finally:
+        asyncio.run(manager.shutdown())
+
+    # 重新啟動後標題仍應保存在 SQLite 並正確載入
+    reloaded = JobManager(db_path=db_path)
+    try:
+        job = reloaded.get_job("url-1")
+        assert job is not None
+        assert job.display_name == "Never Gonna Give You Up"
+        assert reloaded.get_jobs_needing_title() == []
+    finally:
+        asyncio.run(reloaded.shutdown())

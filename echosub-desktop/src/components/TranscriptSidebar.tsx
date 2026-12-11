@@ -48,7 +48,8 @@ export default function TranscriptSidebar({
   }, [activeCueId, autoScroll, query]);
 
   return (
-    <aside className="flex h-[460px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-900/60 backdrop-blur-md lg:h-[calc(100vh-220px)] lg:min-h-[480px]">
+    <div className="relative h-[460px] lg:h-full">
+      <aside className="flex h-full flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-900/60 backdrop-blur-md lg:absolute lg:inset-0">
       <div className="border-b border-white/10 p-3.5 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-medium text-zinc-100">
@@ -185,6 +186,7 @@ export default function TranscriptSidebar({
           })
         )}
       </div>
-    </aside>
+      </aside>
+    </div>
   );
 }

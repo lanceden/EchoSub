@@ -24,11 +24,17 @@ router = APIRouter()
 
 
 class SettingsUpdateRequest(BaseModel):
-    translator_backend: Literal["local", "openai"]
+    translator_backend: Literal["local", "openai", "anthropic", "gemini"]
     local_model_id: str | None = None
     openai_base_url: str | None = None
     openai_api_key: str | None = None
     openai_model: str | None = None
+    anthropic_base_url: str | None = None
+    anthropic_api_key: str | None = None
+    anthropic_model: str | None = None
+    gemini_base_url: str | None = None
+    gemini_api_key: str | None = None
+    gemini_model: str | None = None
     whisper_model_id: str | None = None
     whisper_device: str | None = None
     source_lang: str | None = None
@@ -59,6 +65,14 @@ def _serialize_settings(settings: Settings, env_file: Path) -> dict:
         "openai_api_key_set": bool(settings.openai_api_key.strip()),
         "openai_api_key_preview": _mask_api_key(settings.openai_api_key),
         "openai_model": settings.openai_model,
+        "anthropic_base_url": settings.anthropic_base_url,
+        "anthropic_api_key_set": bool(settings.anthropic_api_key.strip()),
+        "anthropic_api_key_preview": _mask_api_key(settings.anthropic_api_key),
+        "anthropic_model": settings.anthropic_model,
+        "gemini_base_url": settings.gemini_base_url,
+        "gemini_api_key_set": bool(settings.gemini_api_key.strip()),
+        "gemini_api_key_preview": _mask_api_key(settings.gemini_api_key),
+        "gemini_model": settings.gemini_model,
         "whisper_model_id": settings.whisper_model_id,
         "whisper_device": settings.whisper_device,
         "source_lang": settings.source_lang,
@@ -83,6 +97,10 @@ async def update_app_settings(request: Request, body: SettingsUpdateRequest):
     local_model_id = (body.local_model_id or current.local_model_id).strip()
     openai_base_url = (body.openai_base_url or current.openai_base_url).strip()
     openai_model = (body.openai_model or current.openai_model).strip()
+    anthropic_base_url = (body.anthropic_base_url or current.anthropic_base_url).strip()
+    anthropic_model = (body.anthropic_model or current.anthropic_model).strip()
+    gemini_base_url = (body.gemini_base_url or current.gemini_base_url).strip()
+    gemini_model = (body.gemini_model or current.gemini_model).strip()
     whisper_model_id = (body.whisper_model_id or current.whisper_model_id).strip()
     whisper_device = (body.whisper_device or current.whisper_device).strip()
     source_lang = (body.source_lang or current.source_lang).strip()
@@ -99,6 +117,16 @@ async def update_app_settings(request: Request, body: SettingsUpdateRequest):
     else:
         openai_api_key = current.openai_api_key
 
+    if body.anthropic_api_key is not None and body.anthropic_api_key.strip():
+        anthropic_api_key = body.anthropic_api_key.strip()
+    else:
+        anthropic_api_key = current.anthropic_api_key
+
+    if body.gemini_api_key is not None and body.gemini_api_key.strip():
+        gemini_api_key = body.gemini_api_key.strip()
+    else:
+        gemini_api_key = current.gemini_api_key
+
     updates = {
         "TRANSLATOR_BACKEND": body.translator_backend,
         "LOCAL_MODEL_ID": local_model_id,
@@ -106,6 +134,12 @@ async def update_app_settings(request: Request, body: SettingsUpdateRequest):
         "OPENAI_BASE_URL": openai_base_url,
         "OPENAI_API_KEY": openai_api_key,
         "OPENAI_MODEL": openai_model,
+        "ANTHROPIC_BASE_URL": anthropic_base_url,
+        "ANTHROPIC_API_KEY": anthropic_api_key,
+        "ANTHROPIC_MODEL": anthropic_model,
+        "GEMINI_BASE_URL": gemini_base_url,
+        "GEMINI_API_KEY": gemini_api_key,
+        "GEMINI_MODEL": gemini_model,
         "WHISPER_MODEL_ID": whisper_model_id,
         "WHISPER_DEVICE": whisper_device,
         "SOURCE_LANG": source_lang,
@@ -140,9 +174,9 @@ async def update_app_settings(request: Request, body: SettingsUpdateRequest):
     request.app.state.translator = new_translator
     request.app.state.transcriber = WhisperTranscriber(new_settings)
 
-    # OpenAI 相容端點初始化無需下載模型，直接初始化為 ready；
+    # 雲端／相容 API 端點初始化無需下載模型，直接初始化為 ready；
     # 本地模型僅在 load_now=True 時才背景下載／載入
-    if body.translator_backend == "openai":
+    if body.translator_backend in ("openai", "anthropic", "gemini"):
         await new_translator.load()
     elif body.load_now:
         async def _load_bg() -> None:

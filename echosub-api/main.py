@@ -37,7 +37,8 @@ async def lifespan(app: FastAPI):
 
     configured = is_configured(env_file)
     should_warmup = configured and (
-        settings.translator_backend == "openai" or settings.preload_on_startup
+        settings.translator_backend in ("openai", "anthropic", "gemini")
+        or settings.preload_on_startup
     )
 
     if should_warmup:

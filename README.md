@@ -2,6 +2,8 @@
 
 **貼上 YouTube 連結或拖進本地影片，直接在本機生出可點擊、可搜尋的雙語字幕播放器。**
 
+> 完整使用說明請見 **[操作手冊（docs/USER_GUIDE.md）](./docs/USER_GUIDE.md)**（網頁版與桌面版皆可點頂部「操作手冊」直接開啟，擴充套件內亦有快速連結）。
+
 ![EchoSub 介面預覽](./docs/demo.png)
 
 ## 跟瀏覽器翻譯外掛、YouTube 自動翻譯差在哪？
@@ -13,7 +15,7 @@
 - **本地影片／音檔也能用**：支援 `.mp4`、`.mkv`、`.webm`、`.mov`、`.mp3`、`.wav` 等格式，桌面版直連磁碟零上傳，後端用 Whisper 轉錄並即時串流雙語字幕，檔案完全不上傳到雲端。
 - **互動式雙語逐字稿側欄**：邊看邊同步高亮目前這一句，點任何一句直接跳轉時間軸，也能直接搜尋中文或英文關鍵字。
 - **播放器自己調到順眼**：字幕框可自由拖拉位置，支援切換「中英雙語／僅中文／僅原文」、字體大小、底色透明度，也能一鍵匯出標準 `.srt` 檔。
-- **翻譯模型隨你換**：預設用免申請權限的本地輕量模型 `tencent/HY-MT1.5-1.8B`，也可以改環境變數換成 `google/translategemma-4b-it`、`Qwen/Qwen3-4B`，或直接接本機 Ollama／OpenAI／Gemini API。
+- **翻譯模型隨你換（介面一鍵設定）**：預設用免申請權限的本地輕量模型 `tencent/HY-MT1.5-1.8B`，也可在介面「**設定**」視窗直接輸入 **OpenAI API**、**Anthropic Claude API**、本機 **Ollama** 或 **Google Gemini** 金鑰，熱切換免重啟後端。
 
 ## 專案結構
 
@@ -23,7 +25,7 @@ EchoSub/
 ├── echosub-desktop/    # Electron + Vite 桌面版（點兩下啟動、自動管理後端、本地大檔零上傳、歷史紀錄抽屜）
 ├── echosub-ui/         # Next.js 16 網頁版播放器與互動式逐字稿介面
 ├── echosub-extension/  # Chrome / Edge 擴充套件（免建置，直接疊雙語字幕在原網站影片上）
-└── docs/               # 介面預覽圖
+└── docs/               # 介面預覽圖與操作手冊（USER_GUIDE.md）
 ```
 
 ## 快速開始
@@ -121,9 +123,13 @@ uvicorn main:app --reload --port 8000
 
 - 兩者同時常駐合計約 **6.3 GB VRAM**（建議 **8 GB 以上 VRAM** 獨顯）；若顯卡記憶體不足或僅有 CPU，建議改用下方 `TRANSLATOR_BACKEND=openai` 接本機 Ollama（量化版模型）或雲端 API。
 
-#### 切換翻譯模型或改接 API
+#### 切換翻譯模型或改接 OpenAI / Claude / Gemini API
 
-修改 `echosub-api/.env` 即可：
+最簡單的方式是直接點擊桌面版或網頁版右上角的「**設定**」，在視窗中選擇「本機離線模型」、「OpenAI / Ollama 相容 API」、「Anthropic Claude」或「Google Gemini」並輸入 API Key 儲存（立即熱切換，免重啟後端；各平台 API Key 獨立保存互不覆蓋）：
+
+![翻譯引擎與 API 設定](./docs/settings.png)
+
+也可以手動修改 `echosub-api/.env`：
 
 ```env
 # 1. 本地模型（預設，免申請權限）
@@ -131,14 +137,26 @@ TRANSLATOR_BACKEND=local
 LOCAL_MODEL_ID=tencent/HY-MT1.5-1.8B
 # 也可以換成：tencent/HY-MT1.5-7B、Qwen/Qwen3-4B、google/translategemma-4b-it（需 HF_TOKEN）
 
-# 2. 改接本機 Ollama（不想在 FastAPI 裡佔 VRAM 時推薦）
+# 2. 改接 OpenAI / 本機 Ollama / Gemini（OpenAI 相容端點）
 # TRANSLATOR_BACKEND=openai
-# OPENAI_BASE_URL=http://localhost:11434/v1
-# OPENAI_API_KEY=ollama
-# OPENAI_MODEL=qwen3:8b
+# OPENAI_BASE_URL=https://api.openai.com/v1
+# OPENAI_API_KEY=sk-...
+# OPENAI_MODEL=gpt-4o-mini
+
+# 3. 改接 Anthropic Claude API
+# TRANSLATOR_BACKEND=anthropic
+# ANTHROPIC_BASE_URL=https://api.anthropic.com
+# ANTHROPIC_API_KEY=sk-ant-...
+# ANTHROPIC_MODEL=claude-haiku-4-5
+
+# 4. 改接 Google Gemini API
+# TRANSLATOR_BACKEND=gemini
+# GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+# GEMINI_API_KEY=AIza...
+# GEMINI_MODEL=gemini-2.5-flash
 ```
 
-只用 `openai` 模式的話，不需要安裝 `torch` 與 `transformers`。
+只用 `openai`、`anthropic` 或 `gemini` 模式的話，不需要安裝 `torch` 與 `transformers`。
 
 ### 3. 安裝瀏覽器擴充套件（`echosub-extension`，選用）
 
@@ -154,6 +172,8 @@ LOCAL_MODEL_ID=tencent/HY-MT1.5-1.8B
 | Method | Path | 說明 |
 | --- | --- | --- |
 | `GET` | `/health` | 檢查服務狀態與目前使用的翻譯／Whisper 模型 |
+| `GET` | `/settings` | 取得目前翻譯引擎設定（遮罩回傳 OpenAI / Claude / Gemini API Key 預覽） |
+| `POST` | `/settings` | 寫入 `.env` 並熱切換翻譯引擎（`local` / `openai` / `anthropic` / `gemini`）與 Whisper 設定 |
 | `GET` | `/jobs` | 列出 SQLite（`echosub-api/echosub.db`）中所有翻譯歷史紀錄（支援 `q` 搜尋與 `limit`） |
 | `GET` | `/jobs/latest` | 取得最新一筆任務摘要 |
 | `GET` | `/jobs/by_url` | 依影片網址查找既有任務（供前端／擴充套件重連） |

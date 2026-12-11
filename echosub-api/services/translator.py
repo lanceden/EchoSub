@@ -367,7 +367,177 @@ class OpenAICompatibleTranslator(TranslatorBackend):
         return response.choices[0].message.content or ""
 
 
+class AnthropicTranslator(TranslatorBackend):
+    """透過 Anthropic Claude Messages API 翻譯。"""
+
+    def __init__(self, settings: Settings) -> None:
+        super().__init__(settings)
+        self._client: Any = None
+
+    @property
+    def backend_name(self) -> str:
+        return "anthropic"
+
+    @property
+    def model_name(self) -> str:
+        return self.settings.anthropic_model
+
+    async def load(self) -> None:
+        self.status = "loading"
+        self.load_error = None
+        try:
+            import httpx
+
+            base_url = self.settings.anthropic_base_url.rstrip("/") or "https://api.anthropic.com"
+            self._client = httpx.AsyncClient(
+                base_url=base_url,
+                timeout=60.0,
+                headers={
+                    "x-api-key": self.settings.anthropic_api_key,
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                },
+            )
+            logger.info(
+                "初始化 Anthropic Claude 翻譯端點: %s (model=%s)",
+                base_url,
+                self.settings.anthropic_model,
+            )
+            self.status = "ready"
+        except Exception as exc:
+            self.status = "error"
+            self.load_error = str(exc)
+            raise
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def translate(
+        self,
+        text: str,
+        *,
+        source_lang: str,
+        target_lang: str,
+        prev_text: str | None = None,
+        next_text: str | None = None,
+    ) -> str:
+        if self._client is None:
+            await self.load()
+
+        prompt = _build_subtitle_prompt(
+            text,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            prev_text=prev_text,
+            next_text=next_text,
+        )
+
+        response = await self._client.post(
+            "/v1/messages",
+            json={
+                "model": self.settings.anthropic_model,
+                "max_tokens": 512,
+                "temperature": 0.2,
+                "system": "You are a concise, accurate subtitle translator.",
+                "messages": [{"role": "user", "content": prompt}],
+            },
+        )
+        response.raise_for_status()
+        data = response.json()
+        blocks = data.get("content", [])
+        return "".join(
+            block.get("text", "")
+            for block in blocks
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+
+
+class GeminiTranslator(TranslatorBackend):
+    """透過 Google Gemini OpenAI 相容端點翻譯。"""
+
+    def __init__(self, settings: Settings) -> None:
+        super().__init__(settings)
+        self._client: Any = None
+
+    @property
+    def backend_name(self) -> str:
+        return "gemini"
+
+    @property
+    def model_name(self) -> str:
+        return self.settings.gemini_model
+
+    async def load(self) -> None:
+        self.status = "loading"
+        self.load_error = None
+        try:
+            from openai import AsyncOpenAI
+
+            base_url = (
+                self.settings.gemini_base_url.strip()
+                or "https://generativelanguage.googleapis.com/v1beta/openai/"
+            )
+            self._client = AsyncOpenAI(
+                base_url=base_url,
+                api_key=self.settings.gemini_api_key,
+            )
+            logger.info(
+                "初始化 Google Gemini 翻譯端點: %s (model=%s)",
+                base_url,
+                self.settings.gemini_model,
+            )
+            self.status = "ready"
+        except Exception as exc:
+            self.status = "error"
+            self.load_error = str(exc)
+            raise
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.close()
+            self._client = None
+
+    async def translate(
+        self,
+        text: str,
+        *,
+        source_lang: str,
+        target_lang: str,
+        prev_text: str | None = None,
+        next_text: str | None = None,
+    ) -> str:
+        if self._client is None:
+            await self.load()
+
+        prompt = _build_subtitle_prompt(
+            text,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            prev_text=prev_text,
+            next_text=next_text,
+        )
+
+        response = await self._client.chat.completions.create(
+            model=self.settings.gemini_model,
+            temperature=0.2,
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You are a concise, accurate subtitle translator.",
+                },
+                {"role": "user", "content": prompt},
+            ],
+        )
+        return response.choices[0].message.content or ""
+
+
 def create_translator(settings: Settings) -> TranslatorBackend:
     if settings.translator_backend == "openai":
         return OpenAICompatibleTranslator(settings)
+    if settings.translator_backend == "anthropic":
+        return AnthropicTranslator(settings)
+    if settings.translator_backend == "gemini":
+        return GeminiTranslator(settings)
     return LocalTransformersTranslator(settings)

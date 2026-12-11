@@ -5,7 +5,12 @@ from fastapi.testclient import TestClient
 
 from config import Settings
 from routes.settings import router as settings_router
-from services.translator import TranslatorBackend
+from services.translator import (
+    AnthropicTranslator,
+    GeminiTranslator,
+    TranslatorBackend,
+    create_translator,
+)
 
 
 class DummyTranslator(TranslatorBackend):
@@ -19,11 +24,13 @@ class DummyTranslator(TranslatorBackend):
 
     @property
     def model_name(self) -> str:
-        return (
-            self.settings.openai_model
-            if self.settings.translator_backend == "openai"
-            else self.settings.local_model_id
-        )
+        if self.settings.translator_backend == "openai":
+            return self.settings.openai_model
+        if self.settings.translator_backend == "anthropic":
+            return self.settings.anthropic_model
+        if self.settings.translator_backend == "gemini":
+            return self.settings.gemini_model
+        return self.settings.local_model_id
 
     async def load(self) -> None:
         self.load_called = True
@@ -96,3 +103,80 @@ def test_settings_unconfigured_then_save_without_auto_download(tmp_path: Path):
         assert update_model_only.status_code == 200
         assert update_model_only.json()["settings"]["openai_model"] == "gpt-4.1-mini"
         assert update_model_only.json()["settings"]["openai_api_key_preview"] == "sk-...234"
+
+        # 4) 切換到 anthropic (Claude) 模式並設定 API Key，之後更新模型不應清空 key
+        save_claude = client.post(
+            "/settings",
+            json={
+                "translator_backend": "anthropic",
+                "anthropic_base_url": "https://api.anthropic.com",
+                "anthropic_api_key": "sk-ant-test-9876",
+                "anthropic_model": "claude-haiku-4-5",
+            },
+        )
+        assert save_claude.status_code == 200
+        assert save_claude.json()["health"]["backend"] == "anthropic"
+        assert save_claude.json()["health"]["model_status"] == "ready"
+        assert save_claude.json()["settings"]["anthropic_api_key_set"] is True
+        assert save_claude.json()["settings"]["anthropic_api_key_preview"] == "sk-...876"
+
+        update_claude_model = client.post(
+            "/settings",
+            json={
+                "translator_backend": "anthropic",
+                "anthropic_model": "claude-sonnet-4-5",
+            },
+        )
+        assert update_claude_model.status_code == 200
+        assert update_claude_model.json()["settings"]["anthropic_model"] == "claude-sonnet-4-5"
+        assert update_claude_model.json()["settings"]["anthropic_api_key_preview"] == "sk-...876"
+
+        # 5) 切換到 gemini 模式並設定 API Key，之後更新模型不應清空 key
+        save_gemini = client.post(
+            "/settings",
+            json={
+                "translator_backend": "gemini",
+                "gemini_api_key": "AIzaSy-test-4321",
+                "gemini_model": "gemini-2.5-flash",
+            },
+        )
+        assert save_gemini.status_code == 200
+        assert save_gemini.json()["health"]["backend"] == "gemini"
+        assert save_gemini.json()["health"]["model_status"] == "ready"
+        assert save_gemini.json()["settings"]["gemini_api_key_set"] is True
+        assert save_gemini.json()["settings"]["gemini_api_key_preview"] == "AIz...321"
+
+        update_gemini_model = client.post(
+            "/settings",
+            json={
+                "translator_backend": "gemini",
+                "gemini_model": "gemini-2.5-pro",
+            },
+        )
+        assert update_gemini_model.status_code == 200
+        assert update_gemini_model.json()["settings"]["gemini_model"] == "gemini-2.5-pro"
+        assert update_gemini_model.json()["settings"]["gemini_api_key_preview"] == "AIz...321"
+
+
+def test_create_translator_supports_anthropic():
+    settings = Settings(
+        translator_backend="anthropic",
+        anthropic_api_key="sk-ant-demo",
+        anthropic_model="claude-haiku-4-5",
+    )
+    translator = create_translator(settings)
+    assert isinstance(translator, AnthropicTranslator)
+    assert translator.backend_name == "anthropic"
+    assert translator.model_name == "claude-haiku-4-5"
+
+
+def test_create_translator_supports_gemini():
+    settings = Settings(
+        translator_backend="gemini",
+        gemini_api_key="AIzaSy-demo",
+        gemini_model="gemini-2.5-flash",
+    )
+    translator = create_translator(settings)
+    assert isinstance(translator, GeminiTranslator)
+    assert translator.backend_name == "gemini"
+    assert translator.model_name == "gemini-2.5-flash"

@@ -153,6 +153,20 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
+.btn-link {
+  display: block;
+  width: 100%;
+  text-align: center;
+  text-decoration: none;
+  background: rgba(20, 184, 166, 0.1);
+  color: #5eead4;
+  border: 1px solid rgba(45, 212, 191, 0.25);
+}
+
+.btn-link:hover {
+  background: rgba(20, 184, 166, 0.18);
+}
+
 .status-box {
   background: rgba(9, 10, 15, 0.7);
   border-radius: 8px;

@@ -14,8 +14,8 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # 翻譯後端：local（本地 Hugging Face 模型）或 openai（OpenAI 相容 API，如 Ollama / Gemini / OpenAI）
-    translator_backend: Literal["local", "openai"] = "local"
+    # 翻譯後端：local（本地 Hugging Face 模型）、openai（OpenAI / Ollama）、anthropic（Claude）或 gemini（Google Gemini）
+    translator_backend: Literal["local", "openai", "anthropic", "gemini"] = "local"
 
     # 本地翻譯模型設定（預設使用免申請權限的輕量翻譯模型）
     # 也可改成 "tencent/HY-MT1.5-7B"、"google/translategemma-4b-it"（需 HF token）或 "Qwen/Qwen3-4B"
@@ -25,10 +25,20 @@ class Settings(BaseSettings):
     # 是否於後端啟動時自動預載本地模型（預設關閉，避免未經確認就自動下載數 GB 權重）
     preload_on_startup: bool = False
 
-    # OpenAI 相容 API 設定（預設指向本機 Ollama）
+    # OpenAI 相容 API 設定（預設指向本機 Ollama，也可改接 OpenAI / Gemini）
     openai_base_url: str = "http://localhost:11434/v1"
     openai_api_key: str = "ollama"
     openai_model: str = "qwen3:8b"
+
+    # Anthropic Claude API 設定
+    anthropic_base_url: str = "https://api.anthropic.com"
+    anthropic_api_key: str = ""
+    anthropic_model: str = "claude-haiku-4-5"
+
+    # Google Gemini API 設定（透過 Google 官方 OpenAI 相容端點）
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
 
     # Whisper 本地語音辨識設定（faster-whisper，第一次用到才延遲載入）
     whisper_model_id: str = "large-v3-turbo"

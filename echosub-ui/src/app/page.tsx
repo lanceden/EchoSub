@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  BookOpen,
   Download,
   FileText,
   Film,
@@ -11,11 +12,16 @@ import {
   Loader2,
   Play,
   RotateCcw,
+  Settings,
   Sparkles,
   Square,
   Upload,
 } from "lucide-react";
 import EchoSubPlayer from "@/components/EchoSubPlayer";
+import ManualModal from "@/components/ManualModal";
+import SettingsModal, {
+  type SavedHealthSnapshot,
+} from "@/components/SettingsModal";
 import TranscriptSidebar from "@/components/TranscriptSidebar";
 import {
   buildSrtFromCues,
@@ -35,6 +41,7 @@ type SourceTab = "youtube" | "media" | "srt";
 
 interface BackendHealth {
   online: boolean;
+  configured?: boolean;
   status?: string;
   backend?: string;
   model?: string | null;
@@ -123,6 +130,8 @@ export default function Page() {
   const [selectedMediaName, setSelectedMediaName] = useState<string | null>(
     null,
   );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
 
   const localObjectUrlRef = useRef<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -627,18 +636,35 @@ export default function Page() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
-            <div className="flex items-center gap-2 rounded-full border border-white/10 bg-zinc-900/80 px-3 py-1 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              title="點擊開啟翻譯引擎與 API 設定"
+              className="flex items-center gap-2 rounded-full border border-white/10 bg-zinc-900/80 px-3 py-1 text-xs transition hover:border-teal-400/40 hover:bg-zinc-900"
+            >
               {!health ? (
                 <>
                   <span className="h-2 w-2 rounded-full bg-amber-400" />
                   <span className="text-zinc-300">Demo 模式（後端未連線）</span>
+                </>
+              ) : health.configured === false ? (
+                <>
+                  <span className="h-2 w-2 rounded-full bg-amber-400" />
+                  <span className="text-amber-200">尚未設定引擎（點此設定）</span>
                 </>
               ) : health.model_status === "ready" ? (
                 <>
                   <span className="h-2 w-2 rounded-full bg-emerald-400" />
                   <span className="text-zinc-300">
                     {health.backend} · {health.model ?? "ready"}
+                  </span>
+                </>
+              ) : health.model_status === "loading" ? (
+                <>
+                  <Loader2 className="h-3 w-3 animate-spin text-amber-400" />
+                  <span className="text-amber-200">
+                    模型下載／載入中 · {health.model ?? "..."}
                   </span>
                 </>
               ) : health.model_status === "error" ? (
@@ -648,13 +674,31 @@ export default function Page() {
                 </>
               ) : (
                 <>
-                  <Loader2 className="h-3 w-3 animate-spin text-amber-400" />
-                  <span className="text-amber-200">
-                    模型下載／載入中 · {health.model ?? "..."}
+                  <span className="h-2 w-2 rounded-full bg-sky-400" />
+                  <span className="text-zinc-300">
+                    {health.backend} · 待命（{health.model ?? "尚未載入"}）
                   </span>
                 </>
               )}
-            </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/10"
+            >
+              <Settings className="h-3.5 w-3.5 text-teal-400" />
+              設定
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setManualOpen(true)}
+              className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/10"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-teal-400" />
+              操作手冊
+            </button>
 
             {isProcessing && (
               <button
@@ -950,6 +994,23 @@ export default function Page() {
           />
         </section>
       </main>
+
+      <SettingsModal
+        open={settingsOpen}
+        apiBaseUrl={API_BASE_URL}
+        isFirstRun={health?.configured === false}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={(savedHealth: SavedHealthSnapshot) => {
+          setHealth((prev) => ({
+            ...(prev ?? { online: true }),
+            ...savedHealth,
+            online: true,
+          }));
+          void refreshHealth();
+        }}
+      />
+
+      <ManualModal open={manualOpen} onClose={() => setManualOpen(false)} />
     </div>
   );
 }

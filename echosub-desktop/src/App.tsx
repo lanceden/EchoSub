@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  BookOpen,
   Download,
   FileText,
   Film,
@@ -21,6 +22,7 @@ import EchoSubPlayer from "@/components/EchoSubPlayer";
 import HistoryDrawer, {
   type HistoryJobSummary,
 } from "@/components/HistoryDrawer";
+import ManualModal from "@/components/ManualModal";
 import SettingsModal, {
   type SavedHealthSnapshot,
 } from "@/components/SettingsModal";
@@ -166,6 +168,7 @@ export default function App() {
   const [historyJobs, setHistoryJobs] = useState<HistoryJobSummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const dragDepthRef = useRef(0);
@@ -959,6 +962,15 @@ export default function App() {
               設定
             </button>
 
+            <button
+              type="button"
+              onClick={() => setManualOpen(true)}
+              className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/10"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-teal-400" />
+              操作手冊
+            </button>
+
             {desktop && (
               <button
                 type="button"
@@ -1380,6 +1392,12 @@ export default function App() {
           }));
           void refreshHealth();
         }}
+      />
+
+      <ManualModal
+        open={manualOpen}
+        onClose={() => setManualOpen(false)}
+        onOpenExternal={desktop?.openExternal}
       />
     </div>
   );

@@ -47,8 +47,27 @@ def _merge_raw_snippets(
     max_chars: int = 110,
     max_duration: float = 6.5,
 ) -> list[SubtitleEntry]:
-    """將 YouTube 零碎的自動字幕合併成自然完整的句子片段。"""
-    entries: list[SubtitleEntry] = []
+    """將 YouTube 零碎的自動字幕合併成自然完整的句子片段，並修正滾動字幕時間重疊。"""
+    normalized: list[tuple[float, float, str]] = []
+    for item in snippets:
+        text = str(item.get("text", "")).replace("\n", " ").strip()
+        if not text:
+            continue
+        start = max(0.0, float(item.get("start", 0.0)))
+        duration = max(0.0, float(item.get("duration", 0.0)))
+        end = start + max(duration, 0.4)
+        normalized.append((start, end, text))
+
+    # YouTube 自動字幕的 duration 往往包含下一行滾動停留時間，先將每段 end 截斷在下一段 start 之前
+    clamped: list[tuple[float, float, str]] = []
+    for idx, (start, end, text) in enumerate(normalized):
+        if idx + 1 < len(normalized):
+            next_start = normalized[idx + 1][0]
+            if next_start > start and end > next_start:
+                end = next_start
+        clamped.append((start, max(end, start + 0.1), text))
+
+    merged_raw: list[tuple[float, float, str]] = []
     buf_texts: list[str] = []
     buf_start: float | None = None
     buf_end: float = 0.0
@@ -59,27 +78,12 @@ def _merge_raw_snippets(
             return
         merged = re.sub(r"\s+", " ", " ".join(buf_texts)).strip()
         if merged:
-            entries.append(
-                SubtitleEntry(
-                    index=len(entries) + 1,
-                    start=seconds_to_timestamp(buf_start),
-                    end=seconds_to_timestamp(max(buf_end, buf_start + 0.5)),
-                    text=merged,
-                )
-            )
+            merged_raw.append((buf_start, max(buf_end, buf_start + 0.2), merged))
         buf_texts = []
         buf_start = None
         buf_end = 0.0
 
-    for item in snippets:
-        text = str(item.get("text", "")).replace("\n", " ").strip()
-        if not text:
-            continue
-
-        start = float(item.get("start", 0.0))
-        duration = float(item.get("duration", 0.0))
-        end = start + max(duration, 0.4)
-
+    for start, end, text in clamped:
         if buf_start is None:
             buf_start = start
 
@@ -100,6 +104,22 @@ def _merge_raw_snippets(
             flush()
 
     flush()
+
+    # 最後再確認合併後的時間軸絕不重疊
+    entries: list[SubtitleEntry] = []
+    for idx, (start, end, text) in enumerate(merged_raw):
+        if idx + 1 < len(merged_raw):
+            next_start = merged_raw[idx + 1][0]
+            if next_start > start and end > next_start:
+                end = next_start
+        entries.append(
+            SubtitleEntry(
+                index=idx + 1,
+                start=seconds_to_timestamp(start),
+                end=seconds_to_timestamp(max(end, start + 0.1)),
+                text=text,
+            )
+        )
     return entries
 
 

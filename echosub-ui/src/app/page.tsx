@@ -342,13 +342,15 @@ export default function Page() {
     return () => window.clearInterval(timer);
   }, [health, refreshHealth]);
 
-  const activeCue = useMemo(
-    () =>
-      cues.find(
-        (cue) => currentTimeMs >= cue.start && currentTimeMs <= cue.end,
-      ) ?? null,
-    [cues, currentTimeMs],
-  );
+  const activeCue = useMemo(() => {
+    for (let i = cues.length - 1; i >= 0; i -= 1) {
+      const cue = cues[i];
+      if (currentTimeMs >= cue.start && currentTimeMs <= cue.end) {
+        return cue;
+      }
+    }
+    return null;
+  }, [cues, currentTimeMs]);
 
   const handleResumeJob = async () => {
     if (!resumableJob) return;

@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import ReactPlayer from "react-player";
 import { Minimize2 } from "lucide-react";
 import {
@@ -54,6 +62,42 @@ function appendQueryParams(
   }
 }
 
+interface MemoizedReactPlayerProps {
+  videoUrl: string;
+  playbackRate: number;
+  volume: number;
+  muted: boolean;
+  mediaRef: RefObject<HTMLVideoElement | null>;
+  onTimeUpdate: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
+  onVolumeChange: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
+}
+
+const MemoizedReactPlayer = memo(function MemoizedReactPlayer({
+  videoUrl,
+  playbackRate,
+  volume,
+  muted,
+  mediaRef,
+  onTimeUpdate,
+  onVolumeChange,
+}: MemoizedReactPlayerProps) {
+  return (
+    <ReactPlayer
+      key={videoUrl}
+      ref={mediaRef}
+      src={videoUrl}
+      controls
+      playbackRate={playbackRate}
+      volume={volume}
+      muted={muted}
+      width="100%"
+      height="100%"
+      onTimeUpdate={onTimeUpdate}
+      onVolumeChange={onVolumeChange}
+    />
+  );
+});
+
 export default function EchoSubPlayer({
   videoUrl,
   isLocalMedia = false,
@@ -70,6 +114,8 @@ export default function EchoSubPlayer({
   onTimeUpdateMs,
 }: Props) {
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(false);
   const [transcodeState, setTranscodeState] = useState<{
     sourceUrl: string;
     offsetSec: number;
@@ -77,10 +123,37 @@ export default function EchoSubPlayer({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const mediaRef = useRef<HTMLVideoElement | null>(null);
+  const volumeSyncTimerRef = useRef<number | null>(null);
 
   const useTranscode =
     isLocalMedia && transcodeState?.sourceUrl === videoUrl;
   const transcodeOffsetSec = useTranscode ? transcodeState.offsetSec : 0;
+
+  const timeUpdateLatestRef = useRef({
+    abLoop,
+    onTimeUpdateMs,
+    useTranscode,
+    transcodeOffsetSec,
+    videoUrl,
+  });
+
+  useEffect(() => {
+    timeUpdateLatestRef.current = {
+      abLoop,
+      onTimeUpdateMs,
+      useTranscode,
+      transcodeOffsetSec,
+      videoUrl,
+    };
+  }, [abLoop, onTimeUpdateMs, useTranscode, transcodeOffsetSec, videoUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (volumeSyncTimerRef.current !== null) {
+        window.clearTimeout(volumeSyncTimerRef.current);
+      }
+    };
+  }, []);
 
   const effectiveVideoUrl = useMemo(() => {
     if (!useTranscode) return videoUrl;
@@ -167,23 +240,74 @@ export default function EchoSubPlayer({
     }
   };
 
-  const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
-    const sec = e.currentTarget.currentTime + transcodeOffsetSec;
-    const ms = sec * 1000;
-    if (abLoop && abLoop.endMs !== null && ms >= abLoop.endMs) {
-      if (useTranscode) {
-        setTranscodeState({
-          sourceUrl: videoUrl,
-          offsetSec: Math.max(0, abLoop.startMs / 1000),
-        });
-      } else {
-        e.currentTarget.currentTime = abLoop.startMs / 1000;
+  const handleTimeUpdate = useCallback(
+    (e: React.SyntheticEvent<HTMLVideoElement>) => {
+      const {
+        abLoop: currentAbLoop,
+        onTimeUpdateMs: notifyTimeMs,
+        useTranscode: currentUseTranscode,
+        transcodeOffsetSec: currentOffsetSec,
+        videoUrl: currentVideoUrl,
+      } = timeUpdateLatestRef.current;
+      const sec = e.currentTarget.currentTime + currentOffsetSec;
+      const ms = sec * 1000;
+      if (
+        currentAbLoop &&
+        currentAbLoop.endMs !== null &&
+        ms >= currentAbLoop.endMs
+      ) {
+        if (currentUseTranscode) {
+          setTranscodeState({
+            sourceUrl: currentVideoUrl,
+            offsetSec: Math.max(0, currentAbLoop.startMs / 1000),
+          });
+        } else {
+          e.currentTarget.currentTime = currentAbLoop.startMs / 1000;
+        }
+        notifyTimeMs(currentAbLoop.startMs);
+        return;
       }
-      onTimeUpdateMs(abLoop.startMs);
-      return;
-    }
-    onTimeUpdateMs(ms);
-  };
+      notifyTimeMs(ms);
+    },
+    [],
+  );
+
+  const handleVolumeChange = useCallback(
+    (e: React.SyntheticEvent<HTMLVideoElement>) => {
+      const target = (e.currentTarget ?? mediaRef.current) as
+        | HTMLVideoElement
+        | null;
+      const capturedVolume = target?.volume;
+      const capturedMuted = target?.muted;
+
+      if (volumeSyncTimerRef.current !== null) {
+        window.clearTimeout(volumeSyncTimerRef.current);
+      }
+      volumeSyncTimerRef.current = window.setTimeout(() => {
+        volumeSyncTimerRef.current = null;
+        const el = mediaRef.current;
+        const nextVolume =
+          typeof el?.volume === "number" && Number.isFinite(el.volume)
+            ? el.volume
+            : capturedVolume;
+        const nextMuted =
+          typeof el?.muted === "boolean" ? el.muted : capturedMuted;
+
+        if (
+          typeof nextVolume === "number" &&
+          Number.isFinite(nextVolume) &&
+          nextVolume >= 0 &&
+          nextVolume <= 1
+        ) {
+          setVolume(nextVolume);
+        }
+        if (typeof nextMuted === "boolean") {
+          setMuted(nextMuted);
+        }
+      }, 150);
+    },
+    [],
+  );
 
   const handleLocalVideoError = () => {
     if (!isLocalMedia || useTranscode || !videoUrl.startsWith("http")) return;
@@ -222,15 +346,14 @@ export default function EchoSubPlayer({
           onTimeUpdate={handleTimeUpdate}
         />
       ) : (
-        <ReactPlayer
-          key={videoUrl}
-          ref={mediaRef}
-          src={videoUrl}
-          controls
+        <MemoizedReactPlayer
+          videoUrl={videoUrl}
           playbackRate={playbackRate}
-          width="100%"
-          height="100%"
+          volume={volume}
+          muted={muted}
+          mediaRef={mediaRef}
           onTimeUpdate={handleTimeUpdate}
+          onVolumeChange={handleVolumeChange}
         />
       )}
 

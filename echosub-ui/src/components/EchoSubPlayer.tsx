@@ -1,6 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 import ReactPlayer from "react-player";
 import { Minimize2 } from "lucide-react";
 import {
@@ -39,6 +47,42 @@ interface Props {
   onTimeUpdateMs: (ms: number) => void;
 }
 
+interface MemoizedReactPlayerProps {
+  videoUrl: string;
+  playbackRate: number;
+  volume: number;
+  muted: boolean;
+  mediaRef: RefObject<HTMLVideoElement | null>;
+  onTimeUpdate: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
+  onVolumeChange: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
+}
+
+const MemoizedReactPlayer = memo(function MemoizedReactPlayer({
+  videoUrl,
+  playbackRate,
+  volume,
+  muted,
+  mediaRef,
+  onTimeUpdate,
+  onVolumeChange,
+}: MemoizedReactPlayerProps) {
+  return (
+    <ReactPlayer
+      key={videoUrl}
+      ref={mediaRef}
+      src={videoUrl}
+      controls
+      playbackRate={playbackRate}
+      volume={volume}
+      muted={muted}
+      width="100%"
+      height="100%"
+      onTimeUpdate={onTimeUpdate}
+      onVolumeChange={onVolumeChange}
+    />
+  );
+});
+
 export default function EchoSubPlayer({
   videoUrl,
   isLocalMedia = false,
@@ -55,6 +99,8 @@ export default function EchoSubPlayer({
   onTimeUpdateMs,
 }: Props) {
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(false);
   const mounted = useSyncExternalStore(
     emptySubscribe,
     () => true,
@@ -62,6 +108,20 @@ export default function EchoSubPlayer({
   );
   const containerRef = useRef<HTMLDivElement>(null);
   const mediaRef = useRef<HTMLVideoElement | null>(null);
+  const volumeSyncTimerRef = useRef<number | null>(null);
+  const timeUpdateLatestRef = useRef({ abLoop, onTimeUpdateMs });
+
+  useEffect(() => {
+    timeUpdateLatestRef.current = { abLoop, onTimeUpdateMs };
+  }, [abLoop, onTimeUpdateMs]);
+
+  useEffect(() => {
+    return () => {
+      if (volumeSyncTimerRef.current !== null) {
+        window.clearTimeout(volumeSyncTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -132,15 +192,61 @@ export default function EchoSubPlayer({
     }
   };
 
-  const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
-    const ms = e.currentTarget.currentTime * 1000;
-    if (abLoop && abLoop.endMs !== null && ms >= abLoop.endMs) {
-      e.currentTarget.currentTime = abLoop.startMs / 1000;
-      onTimeUpdateMs(abLoop.startMs);
-      return;
-    }
-    onTimeUpdateMs(ms);
-  };
+  const handleTimeUpdate = useCallback(
+    (e: React.SyntheticEvent<HTMLVideoElement>) => {
+      const { abLoop: currentAbLoop, onTimeUpdateMs: notifyTimeMs } =
+        timeUpdateLatestRef.current;
+      const ms = e.currentTarget.currentTime * 1000;
+      if (
+        currentAbLoop &&
+        currentAbLoop.endMs !== null &&
+        ms >= currentAbLoop.endMs
+      ) {
+        e.currentTarget.currentTime = currentAbLoop.startMs / 1000;
+        notifyTimeMs(currentAbLoop.startMs);
+        return;
+      }
+      notifyTimeMs(ms);
+    },
+    [],
+  );
+
+  const handleVolumeChange = useCallback(
+    (e: React.SyntheticEvent<HTMLVideoElement>) => {
+      const target = (e.currentTarget ?? mediaRef.current) as
+        | HTMLVideoElement
+        | null;
+      const capturedVolume = target?.volume;
+      const capturedMuted = target?.muted;
+
+      if (volumeSyncTimerRef.current !== null) {
+        window.clearTimeout(volumeSyncTimerRef.current);
+      }
+      volumeSyncTimerRef.current = window.setTimeout(() => {
+        volumeSyncTimerRef.current = null;
+        const el = mediaRef.current;
+        const nextVolume =
+          typeof el?.volume === "number" && Number.isFinite(el.volume)
+            ? el.volume
+            : capturedVolume;
+        const nextMuted =
+          typeof el?.muted === "boolean" ? el.muted : capturedMuted;
+
+        if (
+          typeof nextVolume === "number" &&
+          Number.isFinite(nextVolume) &&
+          nextVolume >= 0 &&
+          nextVolume <= 1
+        ) {
+          setVolume(nextVolume);
+        }
+        if (typeof nextMuted === "boolean") {
+          setMuted(nextMuted);
+        }
+      }, 150);
+    },
+    [],
+  );
 
   return (
     <div
@@ -164,15 +270,14 @@ export default function EchoSubPlayer({
             onTimeUpdate={handleTimeUpdate}
           />
         ) : (
-          <ReactPlayer
-            key={videoUrl}
-            ref={mediaRef}
-            src={videoUrl}
-            controls
+          <MemoizedReactPlayer
+            videoUrl={videoUrl}
             playbackRate={playbackRate}
-            width="100%"
-            height="100%"
+            volume={volume}
+            muted={muted}
+            mediaRef={mediaRef}
             onTimeUpdate={handleTimeUpdate}
+            onVolumeChange={handleVolumeChange}
           />
         ))}
 

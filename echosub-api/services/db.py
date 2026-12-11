@@ -1,0 +1,475 @@
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+import sqlite3
+import threading
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+def _extract_file_name(kind: str, source_label: str, media_path: str | None) -> str:
+    label = source_label.strip()
+    if label.startswith(("http://", "https://")):
+        return label
+    if kind == "media":
+        candidate = label or media_path
+        if candidate:
+            return Path(candidate).name
+    return label
+
+
+class JobDatabase:
+    """使用 SQLite 永久保存翻譯紀錄、影片名稱／路徑與逐句雙語字幕。"""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(
+            str(self._db_path),
+            check_same_thread=False,
+            timeout=15.0,
+        )
+        self._conn.row_factory = sqlite3.Row
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA synchronous=NORMAL;")
+            self._conn.execute("PRAGMA foreign_keys=ON;")
+            self._conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS jobs (
+                    job_id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    source_label TEXT NOT NULL,
+                    file_name TEXT NOT NULL DEFAULT '',
+                    video_url TEXT,
+                    media_path TEXT,
+                    remote_stream_url TEXT,
+                    remote_headers TEXT NOT NULL DEFAULT '{}',
+                    remote_is_hls INTEGER NOT NULL DEFAULT 0,
+                    source_lang TEXT NOT NULL DEFAULT 'en',
+                    target_lang TEXT NOT NULL DEFAULT 'zh-TW',
+                    status TEXT NOT NULL DEFAULT 'running',
+                    stage TEXT NOT NULL DEFAULT 'queued',
+                    message TEXT NOT NULL DEFAULT '',
+                    total INTEGER,
+                    error TEXT,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS source_entries (
+                    job_id TEXT NOT NULL,
+                    entry_index INTEGER NOT NULL,
+                    start_ts TEXT NOT NULL,
+                    end_ts TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    PRIMARY KEY (job_id, entry_index),
+                    FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS cues (
+                    job_id TEXT NOT NULL,
+                    cue_index INTEGER NOT NULL,
+                    start_ms INTEGER NOT NULL,
+                    end_ms INTEGER NOT NULL,
+                    start_ts TEXT,
+                    end_ts TEXT,
+                    zh TEXT,
+                    en TEXT,
+                    PRIMARY KEY (job_id, cue_index),
+                    FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_jobs_updated_at ON jobs(updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_jobs_file_name ON jobs(file_name COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS idx_jobs_source_label ON jobs(source_label COLLATE NOCASE);
+                """
+            )
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def upsert_job(
+        self,
+        *,
+        job_id: str,
+        kind: str,
+        source_label: str,
+        video_url: str | None,
+        media_path: str | None,
+        remote_stream_url: str | None,
+        remote_headers: dict[str, str],
+        remote_is_hls: bool,
+        source_lang: str,
+        target_lang: str,
+        status: str,
+        stage: str,
+        message: str,
+        total: int | None,
+        error: str | None,
+        created_at: float,
+        updated_at: float,
+        source_entries: list[dict[str, Any]] | None = None,
+    ) -> None:
+        file_name = _extract_file_name(kind, source_label, media_path)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO jobs (
+                    job_id, kind, source_label, file_name, video_url, media_path,
+                    remote_stream_url, remote_headers, remote_is_hls,
+                    source_lang, target_lang, status, stage, message, total, error,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    kind = excluded.kind,
+                    source_label = excluded.source_label,
+                    file_name = excluded.file_name,
+                    video_url = excluded.video_url,
+                    media_path = excluded.media_path,
+                    remote_stream_url = excluded.remote_stream_url,
+                    remote_headers = excluded.remote_headers,
+                    remote_is_hls = excluded.remote_is_hls,
+                    source_lang = excluded.source_lang,
+                    target_lang = excluded.target_lang,
+                    status = excluded.status,
+                    stage = excluded.stage,
+                    message = excluded.message,
+                    total = excluded.total,
+                    error = excluded.error,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    job_id,
+                    kind,
+                    source_label,
+                    file_name,
+                    video_url,
+                    media_path,
+                    remote_stream_url,
+                    json.dumps(remote_headers or {}, ensure_ascii=False),
+                    1 if remote_is_hls else 0,
+                    source_lang,
+                    target_lang,
+                    status,
+                    stage,
+                    message,
+                    total,
+                    error,
+                    created_at,
+                    updated_at,
+                ),
+            )
+            if source_entries is not None and len(source_entries) > 0:
+                self._conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO source_entries (
+                        job_id, entry_index, start_ts, end_ts, text
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            job_id,
+                            int(item.get("index", idx + 1)),
+                            str(item.get("start", "")),
+                            str(item.get("end", "")),
+                            str(item.get("text", "")),
+                        )
+                        for idx, item in enumerate(source_entries)
+                    ],
+                )
+            self._conn.commit()
+
+    def upsert_cue(self, job_id: str, cue: dict[str, Any], updated_at: float) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO cues (
+                    job_id, cue_index, start_ms, end_ms, start_ts, end_ts, zh, en
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    int(cue.get("index", 0)),
+                    int(cue.get("start_ms", 0)),
+                    int(cue.get("end_ms", 0)),
+                    cue.get("start"),
+                    cue.get("end"),
+                    cue.get("zh"),
+                    cue.get("en"),
+                ),
+            )
+            self._conn.execute(
+                "UPDATE jobs SET updated_at = ? WHERE job_id = ?",
+                (updated_at, job_id),
+            )
+            self._conn.commit()
+
+    def replace_cues(self, job_id: str, cues: list[dict[str, Any]]) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM cues WHERE job_id = ?", (job_id,))
+            if cues:
+                self._conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO cues (
+                        job_id, cue_index, start_ms, end_ms, start_ts, end_ts, zh, en
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            job_id,
+                            int(cue.get("index", idx + 1)),
+                            int(cue.get("start_ms", 0)),
+                            int(cue.get("end_ms", 0)),
+                            cue.get("start"),
+                            cue.get("end"),
+                            cue.get("zh"),
+                            cue.get("en"),
+                        )
+                        for idx, cue in enumerate(cues)
+                    ],
+                )
+            self._conn.commit()
+
+    def load_all_jobs(self) -> list[dict[str, Any]]:
+        """載入資料庫內所有任務紀錄（含字幕與原文段落）。"""
+        with self._lock:
+            job_rows = self._conn.execute(
+                "SELECT * FROM jobs ORDER BY created_at ASC"
+            ).fetchall()
+
+            results: list[dict[str, Any]] = []
+            for row in job_rows:
+                job_id = row["job_id"]
+                src_rows = self._conn.execute(
+                    """
+                    SELECT entry_index, start_ts, end_ts, text
+                    FROM source_entries
+                    WHERE job_id = ?
+                    ORDER BY entry_index ASC
+                    """,
+                    (job_id,),
+                ).fetchall()
+                cue_rows = self._conn.execute(
+                    """
+                    SELECT cue_index, start_ms, end_ms, start_ts, end_ts, zh, en
+                    FROM cues
+                    WHERE job_id = ?
+                    ORDER BY cue_index ASC
+                    """,
+                    (job_id,),
+                ).fetchall()
+
+                total = row["total"]
+                cues = [
+                    {
+                        "index": r["cue_index"],
+                        "total": total or len(cue_rows),
+                        "start_ms": r["start_ms"],
+                        "end_ms": r["end_ms"],
+                        "start": r["start_ts"],
+                        "end": r["end_ts"],
+                        "zh": r["zh"],
+                        "en": r["en"],
+                    }
+                    for r in cue_rows
+                ]
+                source_entries = [
+                    {
+                        "index": r["entry_index"],
+                        "start": r["start_ts"],
+                        "end": r["end_ts"],
+                        "text": r["text"],
+                    }
+                    for r in src_rows
+                ]
+                try:
+                    headers = json.loads(row["remote_headers"] or "{}")
+                except json.JSONDecodeError:
+                    headers = {}
+
+                results.append(
+                    {
+                        "job_id": job_id,
+                        "kind": row["kind"],
+                        "source_label": row["source_label"],
+                        "file_name": row["file_name"],
+                        "video_url": row["video_url"],
+                        "media_path": row["media_path"],
+                        "remote_stream_url": row["remote_stream_url"],
+                        "remote_headers": headers,
+                        "remote_is_hls": bool(row["remote_is_hls"]),
+                        "source_lang": row["source_lang"],
+                        "target_lang": row["target_lang"],
+                        "status": row["status"],
+                        "stage": row["stage"],
+                        "message": row["message"],
+                        "total": total,
+                        "error": row["error"],
+                        "created_at": row["created_at"],
+                        "updated_at": row["updated_at"],
+                        "source_entries": source_entries,
+                        "cues": cues,
+                    }
+                )
+            return results
+
+    def list_job_summaries(
+        self, *, query: str | None = None, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            params: list[Any] = []
+            where_clause = ""
+            if query and query.strip():
+                like = f"%{query.strip()}%"
+                where_clause = (
+                    "WHERE j.file_name LIKE ? COLLATE NOCASE "
+                    "OR j.source_label LIKE ? COLLATE NOCASE"
+                )
+                params.extend([like, like])
+            params.append(max(1, min(limit, 500)))
+
+            rows = self._conn.execute(
+                f"""
+                SELECT
+                    j.job_id,
+                    j.kind,
+                    j.source_label,
+                    j.file_name,
+                    j.video_url,
+                    j.media_path,
+                    j.remote_is_hls,
+                    j.source_lang,
+                    j.target_lang,
+                    j.status,
+                    j.stage,
+                    j.message,
+                    j.total,
+                    j.error,
+                    j.created_at,
+                    j.updated_at,
+                    (SELECT COUNT(*) FROM cues c WHERE c.job_id = j.job_id) AS completed,
+                    (SELECT COUNT(*) FROM source_entries s WHERE s.job_id = j.job_id) AS source_count
+                FROM jobs j
+                {where_clause}
+                ORDER BY j.updated_at DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+
+            summaries: list[dict[str, Any]] = []
+            for r in rows:
+                completed = int(r["completed"] or 0)
+                source_count = int(r["source_count"] or 0)
+                status = r["status"]
+                can_resume = (
+                    source_count > 0
+                    and completed < source_count
+                    and status in {"cancelled", "error"}
+                )
+                media_path = r["media_path"]
+                media_exists = bool(media_path and Path(media_path).is_file())
+                summaries.append(
+                    {
+                        "job_id": r["job_id"],
+                        "kind": r["kind"],
+                        "source_label": r["source_label"],
+                        "file_name": r["file_name"] or r["source_label"],
+                        "video_url": r["video_url"],
+                        "media_path": media_path,
+                        "media_exists": media_exists,
+                        "is_hls": bool(r["remote_is_hls"]),
+                        "source_lang": r["source_lang"],
+                        "target_lang": r["target_lang"],
+                        "status": status,
+                        "stage": r["stage"],
+                        "message": r["message"],
+                        "total": r["total"] or source_count or completed,
+                        "completed": completed,
+                        "can_resume": can_resume,
+                        "error": r["error"],
+                        "created_at": r["created_at"],
+                        "updated_at": r["updated_at"],
+                    }
+                )
+            return summaries
+
+    def delete_job(self, job_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM jobs WHERE job_id = ?", (job_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def has_job(self, job_id: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            return row is not None
+
+    def migrate_from_json_dir(self, cache_dir: Path) -> int:
+        """自動將舊版 .jobs_cache/*.json 匯入 SQLite（已存在的 job_id 會跳過）。"""
+        if not cache_dir.is_dir():
+            return 0
+
+        migrated = 0
+        for path in sorted(cache_dir.glob("*.json"), key=lambda p: p.stat().st_mtime):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                job_id = data.get("job_id")
+                if not job_id or self.has_job(job_id):
+                    continue
+
+                cues = data.get("cues", [])
+                source_entries = data.get("source_entries", [])
+                status = data.get("status", "done")
+                message = data.get("message", "")
+                if status == "running":
+                    status = "cancelled"
+                    message = f"後端曾重啟，已還原先前翻譯的 {len(cues)} 句"
+
+                media_path = data.get("media_path")
+                if not media_path:
+                    for candidate in cache_dir.glob(f"{job_id}.*"):
+                        if candidate.suffix != ".json":
+                            media_path = str(candidate)
+                            break
+
+                self.upsert_job(
+                    job_id=job_id,
+                    kind=data.get("kind", "srt"),
+                    source_label=data.get("source_label", ""),
+                    video_url=data.get("video_url"),
+                    media_path=media_path,
+                    remote_stream_url=data.get("remote_stream_url"),
+                    remote_headers=data.get("remote_headers") or {},
+                    remote_is_hls=bool(data.get("remote_is_hls", False)),
+                    source_lang=data.get("source_lang", "en"),
+                    target_lang=data.get("target_lang", "zh-TW"),
+                    status=status,
+                    stage=data.get("stage", status),
+                    message=message,
+                    total=data.get("total"),
+                    error=data.get("error"),
+                    created_at=float(data.get("created_at", path.stat().st_mtime)),
+                    updated_at=float(data.get("updated_at", path.stat().st_mtime)),
+                    source_entries=source_entries,
+                )
+                self.replace_cues(job_id, cues)
+                migrated += 1
+            except Exception:
+                logger.warning("從 JSON 遷移任務失敗：%s", path, exc_info=True)
+
+        if migrated:
+            logger.info("已自動將 %d 筆舊版快取任務遷移至 SQLite (%s)", migrated, self._db_path)
+        return migrated

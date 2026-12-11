@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
+import shutil
 import tempfile
 from urllib.parse import quote, urljoin
 
@@ -36,6 +37,12 @@ class YouTubeTranslateRequest(BaseModel):
     target_lang: str | None = None
     fallback_whisper: bool = True
     force_whisper: bool = False
+
+
+class LocalMediaPathRequest(BaseModel):
+    file_path: str
+    source_lang: str | None = None
+    target_lang: str | None = None
 
 
 def _get_translator(request: Request) -> TranslatorBackend:
@@ -150,6 +157,17 @@ async def _run_translation_into_job(
         )
 
 
+@router.get("/jobs")
+async def list_jobs(
+    request: Request,
+    q: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+):
+    """列出 SQLite 中所有翻譯歷史紀錄（依最近更新排序，支援關鍵字搜尋）。"""
+    jobs = _get_jobs(request)
+    return {"jobs": jobs.list_jobs(query=q, limit=limit)}
+
+
 @router.get("/jobs/latest")
 async def get_latest_job(request: Request):
     jobs = _get_jobs(request)
@@ -245,8 +263,80 @@ def _rewrite_m3u8(content: str, base_url: str, job_id: str) -> str:
     return "\n".join(rewritten) + "\n"
 
 
+async def _stream_ffmpeg_mp4(
+    media_file: Path, start_seconds: float = 0.0
+) -> StreamingResponse:
+    """使用 ffmpeg 即時轉成瀏覽器通用的 H.264 + AAC 雙聲道 fMP4 串流（解決 MKV / HEVC / 5.1 無法播放）。"""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise HTTPException(
+            status_code=500, detail="找不到 ffmpeg，無法轉碼播放此影片格式"
+        )
+
+    cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error"]
+    if start_seconds > 0:
+        cmd.extend(["-ss", f"{start_seconds:.3f}"])
+    cmd.extend(
+        [
+            "-i",
+            str(media_file),
+            "-map",
+            "0:v:0?",
+            "-map",
+            "0:a:0?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-tune",
+            "zerolatency",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ac",
+            "2",
+            "-b:a",
+            "160k",
+            "-movflags",
+            "frag_keyframe+empty_moov+default_base_moof",
+            "-f",
+            "mp4",
+            "pipe:1",
+        ]
+    )
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+
+    async def body() -> AsyncIterator[bytes]:
+        try:
+            assert proc.stdout is not None
+            while chunk := await proc.stdout.read(64 * 1024):
+                yield chunk
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
+
+    return StreamingResponse(body(), media_type="video/mp4")
+
+
 @router.get("/jobs/{job_id}/media")
-async def get_job_media(request: Request, job_id: str):
+async def get_job_media(
+    request: Request,
+    job_id: str,
+    transcode: bool = Query(default=False),
+    t: float = Query(default=0.0, ge=0.0),
+):
     jobs = _get_jobs(request)
     job = jobs.get_job(job_id)
     if job is None:
@@ -254,6 +344,8 @@ async def get_job_media(request: Request, job_id: str):
     if job.media_path:
         media_file = Path(job.media_path)
         if media_file.is_file():
+            if transcode:
+                return await _stream_ffmpeg_mp4(media_file, start_seconds=t)
             return FileResponse(media_file, filename=job.source_label)
     if job.remote_stream_url:
         return await _proxy_remote_stream(
@@ -357,6 +449,16 @@ async def cancel_job(request: Request, job_id: str):
     jobs = _get_jobs(request)
     cancelled = await jobs.cancel_job(job_id)
     return {"job_id": job_id, "cancelled": cancelled}
+
+
+@router.delete("/jobs/{job_id}/record")
+async def delete_job_record(request: Request, job_id: str):
+    """從 SQLite 永久刪除一筆翻譯歷史紀錄。"""
+    jobs = _get_jobs(request)
+    deleted = await jobs.delete_job_record(job_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="找不到指定的紀錄")
+    return {"job_id": job_id, "deleted": True}
 
 
 @router.post("/youtube/translate_stream")
@@ -598,6 +700,119 @@ async def media_transcribe_stream(
         source_label=filename,
         runner=runner,
     )
+    job.video_url = f"/jobs/{job.job_id}/media"
+    return StreamingResponse(
+        jobs.stream_events(job),
+        media_type="application/x-ndjson; charset=utf-8",
+    )
+
+
+@router.get("/media/local")
+async def stream_local_media_file(
+    path: str = Query(...),
+    transcode: bool = Query(default=False),
+    t: float = Query(default=0.0, ge=0.0),
+):
+    """供桌面端直接串流本機影音檔（支援 HTTP Range 拖拉時間軸與 FFmpeg 相容轉碼），不需上傳或複製。"""
+    media_file = Path(path).expanduser()
+    if not media_file.is_file():
+        raise HTTPException(status_code=404, detail="找不到指定的本機檔案")
+    if transcode:
+        return await _stream_ffmpeg_mp4(media_file, start_seconds=t)
+    return FileResponse(media_file, filename=media_file.name)
+
+
+@router.post("/media/transcribe_path_stream")
+async def media_transcribe_path_stream(
+    request: Request,
+    body: LocalMediaPathRequest,
+):
+    """桌面端專用：直接讀取本機檔案路徑執行 Whisper 轉錄與雙語翻譯（零上傳、零複製）。"""
+    settings = get_settings()
+    translator = _get_translator(request)
+    transcriber = _get_transcriber(request)
+    jobs = _get_jobs(request)
+    tgt = body.target_lang or settings.target_lang
+
+    media_path = Path(body.file_path).expanduser().resolve()
+    if not media_path.is_file():
+        raise HTTPException(status_code=404, detail=f"找不到本機檔案：{body.file_path}")
+
+    resolved_str = str(media_path)
+    filename = media_path.name
+
+    # 同一個本機檔案（含舊版網頁上傳只記檔名的快取）若已有已完成／進行中／可續譯的任務，直接續接或重播
+    existing = jobs.find_latest_media_job(resolved_str)
+    if existing is not None:
+        existing.media_path = resolved_str
+        existing.video_url = f"/jobs/{existing.job_id}/media"
+        jobs.persist_job(existing)
+        if existing.status in {"running", "done"}:
+            return StreamingResponse(
+                jobs.stream_events(existing, from_index=0),
+                media_type="application/x-ndjson; charset=utf-8",
+            )
+        if existing.can_resume:
+            start_index = len(existing.cues)
+            entries = [
+                SubtitleEntry(
+                    index=int(item["index"]),
+                    start=str(item["start"]),
+                    end=str(item["end"]),
+                    text=str(item["text"]),
+                )
+                for item in existing.source_entries
+            ]
+
+            async def resume_runner(target_job: TranslationJob) -> None:
+                await _run_translation_into_job(
+                    target_job,
+                    entries,
+                    translator,
+                    jobs=jobs,
+                    source_lang=target_job.source_lang,
+                    target_lang=target_job.target_lang,
+                    context_window=settings.context_window,
+                    start_index=start_index,
+                )
+
+            jobs.resume_job(existing, resume_runner)
+            return StreamingResponse(
+                jobs.stream_events(existing, from_index=0),
+                media_type="application/x-ndjson; charset=utf-8",
+            )
+
+    async def runner(job: TranslationJob) -> None:
+        job.media_path = resolved_str
+        job.video_url = f"/jobs/{job.job_id}/media"
+
+        await job.set_status(
+            f"正在使用 Whisper ({settings.whisper_model_id}) 辨識 {filename}...",
+            stage="whisper",
+        )
+        detected_lang, entries = await transcriber.transcribe(
+            media_path, language=body.source_lang
+        )
+
+        if not entries:
+            raise RuntimeError("音檔中沒有辨識到語音內容")
+
+        await _run_translation_into_job(
+            job,
+            entries,
+            translator,
+            jobs=jobs,
+            source_lang=detected_lang,
+            target_lang=tgt,
+            context_window=settings.context_window,
+        )
+
+    job = jobs.create_job(
+        kind="media",
+        source_label=resolved_str,
+        runner=runner,
+    )
+    job.media_path = resolved_str
     job.video_url = f"/jobs/{job.job_id}/media"
     return StreamingResponse(
         jobs.stream_events(job),

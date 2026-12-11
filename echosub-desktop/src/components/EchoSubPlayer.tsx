@@ -1,0 +1,209 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import ReactPlayer from "react-player";
+import { Maximize2, Minimize2 } from "lucide-react";
+import type {
+  SubtitleCue,
+  SubtitleDisplayMode,
+  SubtitleFontScale,
+} from "@/lib/subtitles";
+import DraggableSubtitlesOverlay from "./DraggableSubtitlesOverlay";
+
+interface SeekRequest {
+  seconds: number;
+  seq: number;
+}
+
+interface Props {
+  videoUrl: string;
+  isLocalMedia?: boolean;
+  activeCue: SubtitleCue | null;
+  displayMode: SubtitleDisplayMode;
+  fontScale: SubtitleFontScale;
+  bgOpacity: number;
+  resetSignal: number;
+  seekRequest: SeekRequest | null;
+  onTimeUpdateMs: (ms: number) => void;
+}
+
+function appendQueryParams(
+  rawUrl: string,
+  params: Record<string, string>,
+): string {
+  try {
+    const parsed = new URL(rawUrl);
+    for (const [key, value] of Object.entries(params)) {
+      parsed.searchParams.set(key, value);
+    }
+    return parsed.toString();
+  } catch {
+    const sep = rawUrl.includes("?") ? "&" : "?";
+    const qs = Object.entries(params)
+      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+      .join("&");
+    return `${rawUrl}${sep}${qs}`;
+  }
+}
+
+export default function EchoSubPlayer({
+  videoUrl,
+  isLocalMedia = false,
+  activeCue,
+  displayMode,
+  fontScale,
+  bgOpacity,
+  resetSignal,
+  seekRequest,
+  onTimeUpdateMs,
+}: Props) {
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [transcodeState, setTranscodeState] = useState<{
+    sourceUrl: string;
+    offsetSec: number;
+  } | null>(null);
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const mediaRef = useRef<HTMLVideoElement | null>(null);
+
+  const useTranscode =
+    isLocalMedia && transcodeState?.sourceUrl === videoUrl;
+  const transcodeOffsetSec = useTranscode ? transcodeState.offsetSec : 0;
+
+  const effectiveVideoUrl = useMemo(() => {
+    if (!useTranscode) return videoUrl;
+    const params: Record<string, string> = { transcode: "1" };
+    if (transcodeOffsetSec > 0) {
+      params.t = transcodeOffsetSec.toFixed(2);
+    }
+    return appendQueryParams(videoUrl, params);
+  }, [useTranscode, videoUrl, transcodeOffsetSec]);
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      if (
+        document.fullscreenElement &&
+        document.fullscreenElement === mediaRef.current &&
+        containerRef.current
+      ) {
+        void document
+          .exitFullscreen?.()
+          .then(() => containerRef.current?.requestFullscreen?.())
+          .catch(() => {});
+        return;
+      }
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!seekRequest) return;
+    if (useTranscode) {
+      setTranscodeState({
+        sourceUrl: videoUrl,
+        offsetSec: Math.max(0, seekRequest.seconds),
+      });
+      return;
+    }
+    if (!mediaRef.current) return;
+    mediaRef.current.currentTime = seekRequest.seconds;
+  }, [seekRequest, useTranscode, videoUrl]);
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.();
+    } else {
+      void containerRef.current?.requestFullscreen?.();
+    }
+  };
+
+  const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    const sec = e.currentTarget.currentTime + transcodeOffsetSec;
+    onTimeUpdateMs(sec * 1000);
+  };
+
+  const handleLocalVideoError = () => {
+    if (!isLocalMedia || useTranscode || !videoUrl.startsWith("http")) return;
+    setTranscodeState({ sourceUrl: videoUrl, offsetSec: 0 });
+  };
+
+  const handleLoadedMetadata = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    if (!isLocalMedia || useTranscode || !videoUrl.startsWith("http")) return;
+    const isAudioOnly = /\.(mp3|wav|m4a|flac|ogg|aac)(?:$|[?#])/i.test(videoUrl);
+    if (!isAudioOnly && e.currentTarget.videoWidth === 0) {
+      setTranscodeState({ sourceUrl: videoUrl, offsetSec: 0 });
+    }
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className="group relative aspect-video w-full overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl shadow-black/60"
+    >
+      {isLocalMedia ? (
+        <video
+          key={effectiveVideoUrl}
+          ref={mediaRef}
+          src={effectiveVideoUrl}
+          controls
+          autoPlay={useTranscode}
+          controlsList="nofullscreen"
+          onDoubleClick={toggleFullscreen}
+          onError={handleLocalVideoError}
+          onLoadedMetadata={handleLoadedMetadata}
+          className="h-full w-full bg-black object-contain"
+          onTimeUpdate={handleTimeUpdate}
+        />
+      ) : (
+        <ReactPlayer
+          key={videoUrl}
+          ref={mediaRef}
+          src={videoUrl}
+          controls
+          width="100%"
+          height="100%"
+          onTimeUpdate={handleTimeUpdate}
+        />
+      )}
+
+      {useTranscode && (
+        <div className="pointer-events-none absolute top-3 left-3 z-30 rounded-lg border border-teal-400/30 bg-zinc-950/80 px-2.5 py-1 text-[11px] text-teal-200 backdrop-blur-md">
+          FFmpeg 相容串流播放中（點擊右側字幕可跳轉時間軸）
+        </div>
+      )}
+
+      {activeCue && (
+        <DraggableSubtitlesOverlay
+          key={resetSignal}
+          zh={activeCue.zh}
+          en={activeCue.en}
+          displayMode={displayMode}
+          fontScale={fontScale}
+          bgOpacity={bgOpacity}
+          containerRef={containerRef}
+        />
+      )}
+
+      <button
+        type="button"
+        title={isFullscreen ? "退出全螢幕" : "劇院全螢幕（保留自訂雙語字幕）"}
+        onClick={toggleFullscreen}
+        className="absolute top-3 right-3 z-30 flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-950/75 px-2.5 py-1.5 text-xs font-medium text-zinc-100 opacity-85 backdrop-blur-md transition hover:border-teal-400/50 hover:bg-zinc-900 hover:opacity-100"
+      >
+        {isFullscreen ? (
+          <>
+            <Minimize2 className="h-3.5 w-3.5" />
+            退出全螢幕
+          </>
+        ) : (
+          <>
+            <Maximize2 className="h-3.5 w-3.5" />
+            全螢幕
+          </>
+        )}
+      </button>
+    </div>
+  );
+}

@@ -9,6 +9,8 @@ from pathlib import Path
 import time
 import uuid
 
+from services.db import JobDatabase
+
 logger = logging.getLogger(__name__)
 
 
@@ -133,12 +135,22 @@ class TranslationJob:
 
 
 class JobManager:
-    """管理背景語音辨識與翻譯任務，支援前端重新整理後無縫續接串流。"""
+    """管理背景語音辨識與翻譯任務，透過 SQLite 永久保存歷史紀錄與雙語字幕。"""
 
-    def __init__(self, cache_dir: Path | None = None, max_jobs: int = 20) -> None:
+    def __init__(
+        self,
+        *,
+        db_path: Path | None = None,
+        cache_dir: Path | None = None,
+    ) -> None:
         self._jobs: dict[str, TranslationJob] = {}
-        self._max_jobs = max_jobs
         self._cache_dir = cache_dir
+        resolved_db = db_path or (
+            (cache_dir.parent / "echosub.db") if cache_dir else None
+        )
+        self._db: JobDatabase | None = JobDatabase(resolved_db) if resolved_db else None
+        if self._db and self._cache_dir:
+            self._db.migrate_from_json_dir(self._cache_dir)
         self._load_persisted_jobs()
 
     def create_job(
@@ -149,8 +161,6 @@ class JobManager:
         video_url: str | None = None,
         runner: Callable[[TranslationJob], Awaitable[None]],
     ) -> TranslationJob:
-        self._evict_old_jobs()
-
         job_id = uuid.uuid4().hex[:12]
         job = TranslationJob(
             job_id=job_id,
@@ -159,6 +169,7 @@ class JobManager:
             video_url=video_url,
         )
         self._jobs[job_id] = job
+        self._persist_job(job)
 
         self._start_task(job, runner)
         return job
@@ -173,6 +184,7 @@ class JobManager:
         job.error = None
         job.message = f"從第 {len(job.cues) + 1} 句繼續翻譯..."
         job.updated_at = time.time()
+        self._persist_job(job)
         self._start_task(job, runner)
         return job
 
@@ -186,8 +198,11 @@ class JobManager:
 
             async def _persisting_add_cue(cue: dict) -> None:
                 await orig_add_cue(cue)
-                if len(job.cues) == 1 or len(job.cues) % 10 == 0:
-                    self._persist_job(job)
+                if self._db:
+                    try:
+                        self._db.upsert_cue(job.job_id, cue, job.updated_at)
+                    except Exception:
+                        logger.debug("寫入單句字幕至 SQLite 失敗", exc_info=True)
 
             job.add_cue = _persisting_add_cue  # type: ignore[method-assign]
             job._persist_wrapped = True  # type: ignore[attr-defined]
@@ -239,6 +254,47 @@ class JobManager:
         )
         return matches[0]
 
+    def find_latest_media_job(self, file_path: str) -> TranslationJob | None:
+        """依完整路徑或純檔名查找既有本地影音任務（相容舊版網頁上傳只存檔名的快取）。"""
+        target_path = file_path.strip().lower()
+        target_name = Path(file_path.strip()).name.lower()
+
+        matches: list[TranslationJob] = []
+        for j in self._jobs.values():
+            if j.kind != "media":
+                continue
+            if not (
+                j.status == "running"
+                or (j.status == "done" and len(j.cues) > 0)
+                or j.can_resume
+            ):
+                continue
+
+            label = j.source_label.strip()
+            media_p = (j.media_path or "").strip()
+            label_name = Path(label).name.lower() if label else ""
+
+            if (
+                label.lower() == target_path
+                or (media_p and media_p.lower() == target_path)
+                or (target_name and label_name == target_name)
+            ):
+                matches.append(j)
+
+        if not matches:
+            return None
+
+        # 優先順序：已完成（有字幕）> 正在執行中 > 已翻譯句數最多 > 最新建立
+        matches.sort(
+            key=lambda j: (
+                2 if (j.status == "done" and len(j.cues) > 0) else (1 if j.status == "running" else 0),
+                len(j.cues),
+                j.created_at,
+            ),
+            reverse=True,
+        )
+        return matches[0]
+
     async def cancel_job(self, job_id: str) -> bool:
         job = self._jobs.get(job_id)
         if not job or not job._task or job._task.done():
@@ -250,6 +306,22 @@ class JobManager:
             pass
         return True
 
+    def list_jobs(self, *, query: str | None = None, limit: int = 100) -> list[dict]:
+        if self._db:
+            return self._db.list_job_summaries(query=query, limit=limit)
+        items = sorted(self._jobs.values(), key=lambda j: j.updated_at, reverse=True)
+        if query and query.strip():
+            q = query.strip().lower()
+            items = [j for j in items if q in j.source_label.lower()]
+        return [j.to_summary() for j in items[:limit]]
+
+    async def delete_job_record(self, job_id: str) -> bool:
+        """取消運行中的任務並從 SQLite 永久刪除紀錄（不刪除使用者原始影片檔）。"""
+        await self.cancel_job(job_id)
+        removed_mem = self._jobs.pop(job_id, None) is not None
+        removed_db = self._db.delete_job(job_id) if self._db else False
+        return removed_mem or removed_db
+
     async def shutdown(self) -> None:
         tasks = [
             job._task
@@ -260,6 +332,8 @@ class JobManager:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        if self._db:
+            self._db.close()
 
     async def stream_events(
         self, job: TranslationJob, *, from_index: int = 0
@@ -348,94 +422,80 @@ class JobManager:
                 ):
                     await job._cond.wait()
 
-    def _evict_old_jobs(self) -> None:
-        if len(self._jobs) < self._max_jobs:
-            return
-        finished = sorted(
-            (j for j in self._jobs.values() if j.status != "running"),
-            key=lambda j: j.created_at,
-        )
-        for job in finished[: len(self._jobs) - self._max_jobs + 1]:
-            if job.media_path:
-                try:
-                    Path(job.media_path).unlink(missing_ok=True)
-                except OSError:
-                    pass
-            self._jobs.pop(job.job_id, None)
-
     def _load_persisted_jobs(self) -> None:
-        if not self._cache_dir or not self._cache_dir.is_dir():
+        if not self._db:
             return
-        for path in sorted(
-            self._cache_dir.glob("*.json"),
-            key=lambda p: p.stat().st_mtime,
-        )[-self._max_jobs :]:
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                job_id = data.get("job_id")
-                if not job_id:
-                    continue
-                status = data.get("status", "done")
-                cues = data.get("cues", [])
-                # 若先前是在執行中被重啟中斷，標記為已保留部分字幕
-                if status == "running":
-                    status = "cancelled"
-                    message = f"後端曾重啟，已還原先前翻譯的 {len(cues)} 句"
-                else:
-                    message = data.get("message", "")
-                media_path = data.get("media_path")
-                if not media_path:
-                    for candidate in self._cache_dir.glob(f"{job_id}.*"):
-                        if candidate.suffix != ".json":
-                            media_path = str(candidate)
-                            break
-                self._jobs[job_id] = TranslationJob(
-                    job_id=job_id,
-                    kind=data.get("kind", "srt"),
-                    source_label=data.get("source_label", ""),
-                    video_url=data.get("video_url"),
-                    media_path=media_path,
-                    source_lang=data.get("source_lang", "en"),
-                    target_lang=data.get("target_lang", "zh-TW"),
-                    source_entries=data.get("source_entries", []),
-                    status=status,
-                    stage=data.get("stage", status),
-                    message=message,
-                    total=data.get("total"),
-                    cues=cues,
-                    error=data.get("error"),
-                    created_at=data.get("created_at", path.stat().st_mtime),
-                    updated_at=data.get("updated_at", path.stat().st_mtime),
-                )
-            except Exception:
-                logger.debug("讀取任務快取失敗: %s", path, exc_info=True)
+        try:
+            records = self._db.load_all_jobs()
+        except Exception:
+            logger.exception("從 SQLite 載入歷史任務失敗")
+            return
+
+        for data in records:
+            job_id = data["job_id"]
+            status = data["status"]
+            cues = data["cues"]
+            message = data["message"]
+            needs_update = False
+            if status == "running":
+                status = "cancelled"
+                message = f"後端曾重啟，已還原先前翻譯的 {len(cues)} 句"
+                needs_update = True
+
+            job = TranslationJob(
+                job_id=job_id,
+                kind=data["kind"],
+                source_label=data["source_label"],
+                video_url=data["video_url"],
+                media_path=data["media_path"],
+                remote_stream_url=data["remote_stream_url"],
+                remote_headers=data["remote_headers"],
+                remote_is_hls=data["remote_is_hls"],
+                source_lang=data["source_lang"],
+                target_lang=data["target_lang"],
+                source_entries=data["source_entries"],
+                status=status,
+                stage=data["stage"],
+                message=message,
+                total=data["total"],
+                cues=cues,
+                error=data["error"],
+                created_at=data["created_at"],
+                updated_at=data["updated_at"],
+            )
+            self._jobs[job_id] = job
+            if needs_update:
+                self._persist_job(job)
 
     def persist_job(self, job: TranslationJob) -> None:
         self._persist_job(job)
 
     def _persist_job(self, job: TranslationJob) -> None:
-        if not self._cache_dir:
+        if not self._db:
             return
         try:
-            self._cache_dir.mkdir(parents=True, exist_ok=True)
-            out_path = self._cache_dir / f"{job.job_id}.json"
-            out_path.write_text(
-                json.dumps(
-                    {
-                        **job.to_summary(),
-                        "media_path": job.media_path,
-                        "source_lang": job.source_lang,
-                        "target_lang": job.target_lang,
-                        "source_entries": job.source_entries,
-                        "cues": job.cues,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
+            self._db.upsert_job(
+                job_id=job.job_id,
+                kind=job.kind,
+                source_label=job.source_label,
+                video_url=job.video_url,
+                media_path=job.media_path,
+                remote_stream_url=job.remote_stream_url,
+                remote_headers=job.remote_headers,
+                remote_is_hls=job.remote_is_hls,
+                source_lang=job.source_lang,
+                target_lang=job.target_lang,
+                status=job.status,
+                stage=job.stage,
+                message=job.message,
+                total=job.total,
+                error=job.error,
+                created_at=job.created_at,
+                updated_at=job.updated_at,
+                source_entries=job.source_entries,
             )
         except Exception:
-            logger.debug("寫入任務快取失敗", exc_info=True)
+            logger.debug("寫入任務至 SQLite 失敗", exc_info=True)
 
     @staticmethod
     def _ndjson(payload: dict) -> str:

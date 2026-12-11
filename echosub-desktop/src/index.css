@@ -1,0 +1,22 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    background-color: #09090b;
+    color: #f4f4f5;
+    color-scheme: dark;
+    font-family:
+      "Segoe UI",
+      "Microsoft JhengHei UI",
+      -apple-system,
+      BlinkMacSystemFont,
+      "Noto Sans TC",
+      sans-serif;
+  }
+}
+
+/* Dark cinema scrollbar */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}

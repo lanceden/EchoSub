@@ -21,7 +21,11 @@ for _noisy in ("httpx", "httpx2", "httpcore"):
 async def lifespan(app: FastAPI):
     settings = get_settings()
     translator = create_translator(settings)
-    jobs = JobManager(cache_dir=Path(__file__).resolve().parent / ".jobs_cache")
+    base_dir = Path(__file__).resolve().parent
+    jobs = JobManager(
+        db_path=base_dir / "echosub.db",
+        cache_dir=base_dir / ".jobs_cache",
+    )
     app.state.translator = translator
     app.state.transcriber = WhisperTranscriber(settings)
     app.state.jobs = jobs
@@ -48,8 +52,8 @@ app = FastAPI(title="EchoSub API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origin_list,
-    allow_origin_regex=r"^(chrome|edge|moz)-extension://.*$",
+    allow_origins=settings.cors_origin_list + ["null"],
+    allow_origin_regex=r"^(chrome|edge|moz)-extension://.*$|^https?://(localhost|127\.0\.0\.1)(:\d+)?$|^file://.*$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

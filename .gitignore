@@ -16,6 +16,12 @@ eggs/
 .eggs/
 lib/
 !echosub-ui/src/lib/
+!echosub-desktop/src/lib/
+echosub-desktop/release/
+echosub-desktop/electron/runtime.json
+echosub-api/echosub.db
+echosub-api/echosub.db-wal
+echosub-api/echosub.db-shm
 lib64/
 parts/
 sdist/

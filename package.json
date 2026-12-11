@@ -4,6 +4,9 @@
   "scripts": {
     "all": "node scripts/all.mjs",
     "frontend": "node scripts/all.mjs frontend",
-    "backend": "node scripts/all.mjs backend"
+    "backend": "node scripts/all.mjs backend",
+    "desktop": "pnpm --dir echosub-desktop start",
+    "desktop:dev": "pnpm --dir echosub-desktop dev",
+    "desktop:pack": "pnpm --dir echosub-desktop pack:win"
   }
 }

@@ -1,0 +1,472 @@
+const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const { spawn, execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const http = require("node:http");
+const path = require("node:path");
+
+const API_HOST = "127.0.0.1";
+const API_PORT = Number(process.env.ECHOSUB_API_PORT || 8000);
+const API_BASE_URL = `http://${API_HOST}:${API_PORT}`;
+const STATIC_PORT_PREFERRED = 41735;
+
+const MEDIA_EXTENSIONS = new Set([
+  ".mp4",
+  ".webm",
+  ".mkv",
+  ".mov",
+  ".m4v",
+  ".avi",
+  ".mp3",
+  ".wav",
+  ".m4a",
+  ".flac",
+  ".ogg",
+  ".aac",
+]);
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+};
+
+let mainWindow = null;
+let staticServer = null;
+let backendProcess = null;
+let backendManagedByApp = false;
+let backendLogs = [];
+let pendingOpenFile = null;
+
+function pushBackendLog(chunk) {
+  const lines = String(chunk)
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter(Boolean);
+  if (lines.length === 0) return;
+  backendLogs.push(...lines);
+  if (backendLogs.length > 200) {
+    backendLogs = backendLogs.slice(-200);
+  }
+}
+
+function readRuntimeConfig() {
+  const candidates = [
+    path.join(__dirname, "runtime.json"),
+    path.join(process.resourcesPath || "", "runtime.json"),
+  ];
+  for (const file of candidates) {
+    try {
+      if (file && fs.existsSync(file)) {
+        return JSON.parse(fs.readFileSync(file, "utf-8"));
+      }
+    } catch {
+      // ignore invalid config
+    }
+  }
+  return {};
+}
+
+function resolveApiDir() {
+  const runtimeCfg = readRuntimeConfig();
+  const candidates = [
+    process.env.ECHOSUB_API_DIR,
+    runtimeCfg.apiDir,
+    path.resolve(__dirname, "..", "..", "echosub-api"),
+    path.resolve(process.execPath, "..", "..", "..", "..", "echosub-api"),
+    path.resolve(process.execPath, "..", "..", "echosub-api"),
+    path.resolve(process.cwd(), "echosub-api"),
+    path.resolve(process.cwd(), "..", "echosub-api"),
+  ].filter(Boolean);
+
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(path.join(dir, "main.py"))) {
+        return dir;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+function resolvePythonExecutable(apiDir) {
+  const runtimeCfg = readRuntimeConfig();
+  const candidates = [
+    process.env.ECHOSUB_PYTHON,
+    process.env.PYTHON,
+    runtimeCfg.pythonPath,
+    apiDir ? path.join(apiDir, ".venv", "Scripts", "python.exe") : null,
+    apiDir ? path.join(apiDir, "venv", "Scripts", "python.exe") : null,
+    apiDir ? path.join(apiDir, ".venv", "bin", "python") : null,
+    apiDir ? path.join(apiDir, "venv", "bin", "python") : null,
+  ].filter(Boolean);
+
+  for (const exe of candidates) {
+    if (fs.existsSync(exe)) return exe;
+  }
+  return process.platform === "win32" ? "python" : "python3";
+}
+
+function checkBackendHealth(timeoutMs = 1200) {
+  return new Promise((resolve) => {
+    const req = http.get(`${API_BASE_URL}/health`, (res) => {
+      res.resume();
+      resolve(res.statusCode >= 200 && res.statusCode < 500);
+    });
+    req.setTimeout(timeoutMs, () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on("error", () => resolve(false));
+  });
+}
+
+async function ensureBackendRunning() {
+  if (await checkBackendHealth()) {
+    pushBackendLog(`[EchoSub] 已連線至既有的後端服務 ${API_BASE_URL}`);
+    return { started: false, reused: true, apiDir: resolveApiDir() };
+  }
+
+  const apiDir = resolveApiDir();
+  if (!apiDir) {
+    pushBackendLog("[EchoSub] 找不到 echosub-api 目錄，將以離線 / Demo 模式啟動");
+    return { started: false, reused: false, apiDir: null };
+  }
+
+  const pythonExe = resolvePythonExecutable(apiDir);
+  pushBackendLog(`[EchoSub] 正在背景啟動後端：${pythonExe} (cwd=${apiDir})`);
+
+  const child = spawn(
+    pythonExe,
+    ["-m", "uvicorn", "main:app", "--host", API_HOST, "--port", String(API_PORT)],
+    {
+      cwd: apiDir,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: "utf-8",
+        PYTHONUNBUFFERED: "1",
+      },
+    },
+  );
+
+  backendProcess = child;
+  backendManagedByApp = true;
+
+  child.stdout?.on("data", (data) => pushBackendLog(data));
+  child.stderr?.on("data", (data) => pushBackendLog(data));
+  child.on("error", (err) => {
+    pushBackendLog(`[EchoSub] 後端啟動失敗：${err.message}`);
+  });
+  child.on("exit", (code, signal) => {
+    pushBackendLog(
+      `[EchoSub] 後端進程已結束 (code=${code ?? "null"}, signal=${signal ?? "null"})`,
+    );
+    if (backendProcess === child) {
+      backendProcess = null;
+      backendManagedByApp = false;
+    }
+  });
+
+  return { started: true, reused: false, apiDir };
+}
+
+function stopManagedBackend() {
+  if (!backendManagedByApp || !backendProcess || backendProcess.exitCode !== null) {
+    return;
+  }
+  const pid = backendProcess.pid;
+  backendManagedByApp = false;
+  backendProcess = null;
+
+  try {
+    if (process.platform === "win32" && pid) {
+      execFileSync("taskkill", ["/pid", String(pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+    } else if (pid) {
+      process.kill(pid, "SIGTERM");
+    }
+  } catch {
+    // ignore if already exited
+  }
+}
+
+function findSiblingSrt(mediaFilePath) {
+  if (!mediaFilePath) return null;
+  const parsed = path.parse(mediaFilePath);
+  const candidates = [
+    path.join(parsed.dir, `${parsed.name}.srt`),
+    path.join(parsed.dir, `${parsed.name}.zh-TW.srt`),
+    path.join(parsed.dir, `${parsed.name}.bilingual.srt`),
+    path.join(parsed.dir, `${parsed.name}.vtt`),
+  ];
+
+  for (const srtPath of candidates) {
+    try {
+      if (fs.existsSync(srtPath) && fs.statSync(srtPath).isFile()) {
+        const content = fs.readFileSync(srtPath, "utf-8");
+        return { filePath: srtPath, fileName: path.basename(srtPath), content };
+      }
+    } catch {
+      // ignore unreadable files
+    }
+  }
+  return null;
+}
+
+function extractMediaArgFromArgv(argv) {
+  for (const arg of argv.slice(1)) {
+    if (!arg || arg.startsWith("-")) continue;
+    const ext = path.extname(arg).toLowerCase();
+    if (MEDIA_EXTENSIONS.has(ext) && fs.existsSync(arg)) {
+      return path.resolve(arg);
+    }
+  }
+  return null;
+}
+
+function startStaticRendererServer(distDir) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const urlPath = decodeURIComponent((req.url || "/").split("?")[0]);
+      const safeRel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
+      let filePath = path.resolve(distDir, safeRel);
+
+      if (!filePath.startsWith(distDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        filePath = path.join(distDir, "index.html");
+      }
+
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, {
+        "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+        "Cache-Control": "no-cache",
+      });
+      fs.createReadStream(filePath).pipe(res);
+    });
+
+    const onListen = () => {
+      const addr = server.address();
+      staticServer = server;
+      resolve(`http://${API_HOST}:${addr.port}`);
+    };
+
+    server.once("error", (err) => {
+      if (err.code === "EADDRINUSE") {
+        server.listen(0, API_HOST, onListen);
+      } else {
+        reject(err);
+      }
+    });
+
+    server.listen(STATIC_PORT_PREFERRED, API_HOST, onListen);
+  });
+}
+
+async function createMainWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    minWidth: 960,
+    minHeight: 640,
+    backgroundColor: "#09090b",
+    autoHideMenuBar: true,
+    title: "EchoSub — 本地雙語字幕劇院",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+
+  const devUrl = process.env.ECHOSUB_DEV_URL;
+  if (devUrl) {
+    await mainWindow.loadURL(devUrl);
+  } else {
+    const distDir = path.resolve(__dirname, "..", "dist");
+    const localUrl = await startStaticRendererServer(distDir);
+    await mainWindow.loadURL(localUrl);
+  }
+
+  mainWindow.webContents.on("did-finish-load", () => {
+    if (pendingOpenFile && mainWindow && !mainWindow.isDestroyed()) {
+      const filePath = pendingOpenFile;
+      pendingOpenFile = null;
+      mainWindow.webContents.send("echosub:open-media-file", {
+        filePath,
+        fileName: path.basename(filePath),
+        siblingSrt: findSiblingSrt(filePath),
+      });
+    }
+  });
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+}
+
+function registerIpcHandlers() {
+  ipcMain.handle("dialog:openMedia", async () => {
+    if (!mainWindow) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: "選擇本地影片或音檔",
+      properties: ["openFile"],
+      filters: [
+        {
+          name: "影音檔案",
+          extensions: [
+            "mp4",
+            "webm",
+            "mkv",
+            "mov",
+            "m4v",
+            "avi",
+            "mp3",
+            "wav",
+            "m4a",
+            "flac",
+            "ogg",
+            "aac",
+          ],
+        },
+        { name: "所有檔案", extensions: ["*"] },
+      ],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const filePath = result.filePaths[0];
+    return {
+      filePath,
+      fileName: path.basename(filePath),
+      siblingSrt: findSiblingSrt(filePath),
+    };
+  });
+
+  ipcMain.handle("dialog:openSrt", async () => {
+    if (!mainWindow) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: "選擇字幕檔（.srt / .vtt）",
+      properties: ["openFile"],
+      filters: [
+        { name: "字幕檔案", extensions: ["srt", "vtt"] },
+        { name: "所有檔案", extensions: ["*"] },
+      ],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const filePath = result.filePaths[0];
+    const content = fs.readFileSync(filePath, "utf-8");
+    return {
+      filePath,
+      fileName: path.basename(filePath),
+      content,
+    };
+  });
+
+  ipcMain.handle("dialog:saveSrt", async (_event, { defaultPath, content }) => {
+    if (!mainWindow) return { saved: false };
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: "儲存雙語字幕（.srt）",
+      defaultPath: defaultPath || "echosub-bilingual.srt",
+      filters: [{ name: "SRT 字幕", extensions: ["srt"] }],
+    });
+    if (result.canceled || !result.filePath) {
+      return { saved: false };
+    }
+    fs.writeFileSync(result.filePath, content, "utf-8");
+    return { saved: true, filePath: result.filePath };
+  });
+
+  ipcMain.handle("fs:readSiblingSrt", async (_event, mediaFilePath) => {
+    return findSiblingSrt(mediaFilePath);
+  });
+
+  ipcMain.handle("backend:getInfo", async () => {
+    const healthy = await checkBackendHealth(800);
+    return {
+      apiUrl: API_BASE_URL,
+      healthy,
+      managedByApp: backendManagedByApp,
+      apiDir: resolveApiDir(),
+      recentLogs: backendLogs.slice(-40),
+    };
+  });
+
+  ipcMain.handle("backend:restart", async () => {
+    stopManagedBackend();
+    await new Promise((r) => setTimeout(r, 400));
+    const res = await ensureBackendRunning();
+    return { ...res, apiUrl: API_BASE_URL };
+  });
+
+  ipcMain.handle("shell:openExternal", async (_event, url) => {
+    if (typeof url === "string" && /^https?:\/\//i.test(url)) {
+      await shell.openExternal(url);
+    }
+  });
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  pendingOpenFile = extractMediaArgFromArgv(process.argv);
+
+  app.on("second-instance", (_event, argv) => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+      const incoming = extractMediaArgFromArgv(argv);
+      if (incoming) {
+        mainWindow.webContents.send("echosub:open-media-file", {
+          filePath: incoming,
+          fileName: path.basename(incoming),
+          siblingSrt: findSiblingSrt(incoming),
+        });
+      }
+    }
+  });
+
+  app.whenReady().then(async () => {
+    registerIpcHandlers();
+    void ensureBackendRunning();
+    await createMainWindow();
+  });
+
+  app.on("before-quit", () => {
+    stopManagedBackend();
+    if (staticServer) {
+      try {
+        staticServer.close();
+      } catch {
+        // ignore
+      }
+      staticServer = null;
+    }
+  });
+
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") {
+      app.quit();
+    }
+  });
+}

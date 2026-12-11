@@ -83,7 +83,8 @@ jobs:
 
             - **`EchoSub-Desktop-win-x64-${{ steps.meta.outputs.tag }}.zip`**（Windows 免安裝版，內附 `resources/echosub-api`）：
               1. 解壓縮後直接點兩下 `EchoSub.exe` 啟動。
-              2. 首次啟動會自動跳出「**翻譯引擎與模型設定**」視窗（**不會**預設自動下載大型模型），可依硬體條件選擇 **Ollama / OpenAI / Gemini API** 或 **本機離線模型**。
-              3. 後端需要本機安裝 Python 3.11+（首次請於 `resources/echosub-api` 執行 `python -m pip install -r requirements.txt`；若僅使用 `openai` API 模式，可免裝 `torch`／`transformers`）。
+              2. 首次啟動會自動跳出「**翻譯引擎與 API 設定**」視窗（**不會**預設自動下載大型模型），可依硬體條件選擇 **本機離線模型**、**OpenAI / Ollama**、**Anthropic Claude** 或 **Google Gemini**。
+              3. 後端需要本機安裝 Python 3.11+（首次請於 `resources/echosub-api` 執行 `python -m pip install -r requirements.txt`；若僅使用雲端 API 模式，可免裝 `torch`／`transformers`）。
+              4. 完整說明請參考內建「操作手冊」按鈕或 [操作手冊（docs/USER_GUIDE.md）](https://github.com/lanceden/EchoSub/blob/main/docs/USER_GUIDE.md)。
             - **`EchoSub-Extension-${{ steps.meta.outputs.tag }}.zip`**（Chrome / Edge 擴充套件）：
               1. 解壓縮後打開 `chrome://extensions/`（或 `edge://extensions/`），開啟「開發人員模式」→「載入未封裝項目」選擇解壓後的資料夾。

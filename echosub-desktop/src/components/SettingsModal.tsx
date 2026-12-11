@@ -114,14 +114,18 @@ const GEMINI_MODEL_PRESETS = [
   },
 ];
 
-export default function SettingsModal({
-  open,
+export default function SettingsModal(props: SettingsModalProps) {
+  if (!props.open) return null;
+  return <SettingsModalContent {...props} />;
+}
+
+function SettingsModalContent({
   apiBaseUrl,
   isFirstRun,
   onClose,
   onSaved,
 }: SettingsModalProps) {
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -154,13 +158,7 @@ export default function SettingsModal({
   const [loadNow, setLoadNow] = useState(true);
 
   useEffect(() => {
-    if (!open) return;
     let cancelled = false;
-    setError(null);
-    setLoading(true);
-    setOpenaiApiKey("");
-    setAnthropicApiKey("");
-    setGeminiApiKey("");
 
     fetch(`${apiBaseUrl}/settings`, { cache: "no-store" })
       .then(async (res) => {
@@ -203,9 +201,7 @@ export default function SettingsModal({
     return () => {
       cancelled = true;
     };
-  }, [open, apiBaseUrl]);
-
-  if (!open) return null;
+  }, [apiBaseUrl]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
+import re
 from typing import Any
 
 import numpy as np
@@ -45,6 +46,71 @@ def _decode_audio_16k(audio_path: Path, sample_rate: int = 16000) -> np.ndarray:
     if not chunks:
         return np.zeros(0, dtype=np.float32)
     return np.concatenate(chunks)
+
+
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _segments_to_entries(
+    segments: Any,
+    *,
+    max_word_gap: float = 2.0,
+) -> list[SubtitleEntry]:
+    """將 faster-whisper 輸出轉為字幕條目，優先採用詞級時間戳並切開跨靜音段的異常長句。"""
+    entries: list[SubtitleEntry] = []
+
+    for seg in segments:
+        words = getattr(seg, "words", None) or []
+        valid_words = [
+            w
+            for w in words
+            if getattr(w, "word", None)
+            and getattr(w, "start", None) is not None
+            and getattr(w, "end", None) is not None
+        ]
+
+        if valid_words:
+            groups: list[list[Any]] = [[valid_words[0]]]
+            for w in valid_words[1:]:
+                prev = groups[-1][-1]
+                if float(w.start) - float(prev.end) > max_word_gap:
+                    groups.append([w])
+                else:
+                    groups[-1].append(w)
+
+            for group in groups:
+                text = _WHITESPACE_RE.sub(
+                    " ", "".join(str(w.word) for w in group)
+                ).strip()
+                if not text:
+                    continue
+                start = max(0.0, float(group[0].start))
+                end = max(float(group[-1].end), start + 0.1)
+                entries.append(
+                    SubtitleEntry(
+                        index=len(entries) + 1,
+                        start=seconds_to_timestamp(start),
+                        end=seconds_to_timestamp(end),
+                        text=text,
+                    )
+                )
+            continue
+
+        text = str(getattr(seg, "text", "") or "").strip()
+        if not text:
+            continue
+        start = max(0.0, float(getattr(seg, "start", 0.0)))
+        end = max(float(getattr(seg, "end", start)), start + 0.1)
+        entries.append(
+            SubtitleEntry(
+                index=len(entries) + 1,
+                start=seconds_to_timestamp(start),
+                end=seconds_to_timestamp(end),
+                text=text,
+            )
+        )
+
+    return entries
 
 
 class WhisperTranscriber:
@@ -97,21 +163,18 @@ class WhisperTranscriber:
             audio,
             language=language or None,
             vad_filter=True,
+            vad_parameters={
+                # 電影預告／重配樂影片容易把低聲或短台詞濾掉，放寬門檻與靜音切分
+                "threshold": 0.25,
+                "min_speech_duration_ms": 150,
+                "min_silence_duration_ms": 500,
+                "speech_pad_ms": 400,
+            },
+            word_timestamps=True,
+            condition_on_previous_text=False,
             beam_size=5,
         )
-        entries: list[SubtitleEntry] = []
-        for seg in segments:
-            text = seg.text.strip()
-            if not text:
-                continue
-            entries.append(
-                SubtitleEntry(
-                    index=len(entries) + 1,
-                    start=seconds_to_timestamp(seg.start),
-                    end=seconds_to_timestamp(seg.end),
-                    text=text,
-                )
-            )
+        entries = _segments_to_entries(segments)
         detected_lang = getattr(info, "language", None) or language or "en"
         return detected_lang, entries
 

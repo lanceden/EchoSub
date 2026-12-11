@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 from urllib.parse import parse_qs, urlparse
 
-from services.srt import SubtitleEntry, seconds_to_timestamp
+from services.srt import SubtitleEntry, parse_subtitles, seconds_to_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +157,103 @@ def _fetch_transcript_sync(video_id: str, languages: list[str]) -> list[Subtitle
     return _merge_raw_snippets(raw)
 
 
+def _fetch_ytdlp_subtitles_sync(
+    url: str, languages: list[str]
+) -> list[SubtitleEntry]:
+    """當 youtube-transcript-api 失敗時，改用 yt-dlp 補抓 YouTube 原生／自動字幕。"""
+    import httpx
+    import yt_dlp
+
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "skip_download": True,
+    }
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+
+    if not isinstance(info, dict):
+        return []
+
+    def _pick_track(
+        source: dict, preferred_exts: tuple[str, ...]
+    ) -> tuple[str, str] | None:
+        # 優先依語言候選順序尋找；找不到再退而求其次取第一條可用軌道
+        candidate_keys = [k for k in languages if k in source]
+        for k in source:
+            if k not in candidate_keys:
+                candidate_keys.append(k)
+        for lang in candidate_keys:
+            tracks = source.get(lang) or []
+            for ext in preferred_exts:
+                for track in tracks:
+                    if track.get("ext") == ext and track.get("url"):
+                        return ext, str(track["url"])
+        return None
+
+    manual_subs = info.get("subtitles") or {}
+    auto_subs = info.get("automatic_captions") or {}
+
+    picked = _pick_track(manual_subs, ("vtt", "srt", "json3"))
+    is_auto = False
+    if picked is None:
+        picked = _pick_track(auto_subs, ("json3", "vtt", "srt"))
+        is_auto = True
+
+    if picked is None:
+        return []
+
+    ext, sub_url = picked
+    headers = info.get("http_headers") or {}
+    resp = httpx.get(sub_url, headers=headers, follow_redirects=True, timeout=20.0)
+    resp.raise_for_status()
+
+    if ext == "json3":
+        data = resp.json()
+        raw: list[dict] = []
+        for ev in data.get("events") or []:
+            segs = ev.get("segs") or []
+            text = "".join(str(s.get("utf8", "")) for s in segs).replace("\n", " ").strip()
+            if not text:
+                continue
+            start_ms = float(ev.get("tStartMs") or 0.0)
+            dur_ms = float(ev.get("dDurationMs") or 0.0)
+            raw.append(
+                {
+                    "text": text,
+                    "start": start_ms / 1000.0,
+                    "duration": dur_ms / 1000.0,
+                }
+            )
+        return _merge_raw_snippets(raw)
+
+    entries = parse_subtitles(resp.text)
+    if is_auto and entries:
+        # 自動字幕 VTT 可能含重疊滾動行，轉成 snippets 統一去重與整理
+        from services.srt import timestamp_to_seconds
+
+        raw_vtt: list[dict] = []
+        seen_texts: set[tuple[int, str]] = set()
+        for e in entries:
+            s_sec = timestamp_to_seconds(e.start)
+            e_sec = timestamp_to_seconds(e.end)
+            key = (int(round(s_sec * 10)), e.text)
+            if key in seen_texts:
+                continue
+            seen_texts.add(key)
+            raw_vtt.append(
+                {
+                    "text": e.text,
+                    "start": s_sec,
+                    "duration": max(0.1, e_sec - s_sec),
+                }
+            )
+        return _merge_raw_snippets(raw_vtt)
+
+    return entries
+
+
 async def fetch_youtube_subtitles(
     url: str, *, preferred_lang: str = "en"
 ) -> tuple[str, list[SubtitleEntry]]:
@@ -170,10 +267,28 @@ async def fetch_youtube_subtitles(
     if preferred_lang == "en":
         lang_candidates.extend(["en-US", "en-GB"])
 
-    entries = await asyncio.to_thread(
-        _fetch_transcript_sync, video_id, lang_candidates
-    )
-    return video_id, entries
+    try:
+        entries = await asyncio.to_thread(
+            _fetch_transcript_sync, video_id, lang_candidates
+        )
+        if entries:
+            return video_id, entries
+    except Exception as primary_exc:
+        logger.info(
+            "youtube-transcript-api 擷取失敗 (%s)，改用 yt-dlp 補抓原生字幕",
+            primary_exc,
+        )
+        try:
+            entries = await asyncio.to_thread(
+                _fetch_ytdlp_subtitles_sync, url, lang_candidates
+            )
+            if entries:
+                return video_id, entries
+        except Exception as fallback_exc:
+            logger.info("yt-dlp 補抓字幕失敗: %s", fallback_exc)
+        raise primary_exc
+
+    raise ValueError("此影片沒有可用的 YouTube 字幕")
 
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")

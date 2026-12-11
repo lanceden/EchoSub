@@ -7,18 +7,24 @@ import {
   Film,
   FolderOpen,
   History,
+  Keyboard,
   Languages,
   Link2,
   Loader2,
+  PanelLeft,
   Play,
   RefreshCw,
+  Repeat,
   RotateCcw,
   Settings,
+  SkipBack,
+  SkipForward,
   Sparkles,
   Square,
   Upload,
 } from "lucide-react";
-import EchoSubPlayer from "@/components/EchoSubPlayer";
+import EchoSubPlayer, { type AbLoopRange } from "@/components/EchoSubPlayer";
+import GlossaryModal from "@/components/GlossaryModal";
 import HistoryDrawer, {
   type HistoryJobSummary,
 } from "@/components/HistoryDrawer";
@@ -31,6 +37,7 @@ import {
   buildSrtFromCues,
   DEMO_SUBTITLES,
   DEMO_VIDEO_URL,
+  formatDisplayTime,
   parseSubtitleText,
   type SubtitleCue,
   type SubtitleDisplayMode,
@@ -41,6 +48,8 @@ import type { OpenMediaResult, SiblingSrtInfo } from "@/types/electron";
 const API_BASE_URL =
   window.echosubDesktop?.apiUrl ?? "http://127.0.0.1:8000";
 const STORAGE_KEY = "echosub.desktop.activeJob.v1";
+const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+const SIDEBAR_STORAGE_KEY = "echosub.desktop.sidebarOpen.v1";
 
 type SourceTab = "youtube" | "media" | "srt";
 
@@ -71,6 +80,7 @@ interface StreamEvent {
   is_hls?: boolean;
   can_resume?: boolean;
   completed?: number;
+  last_position_ms?: number;
   message?: string;
   index?: number;
   total?: number;
@@ -143,10 +153,20 @@ export default function App() {
 
   const [health, setHealth] = useState<BackendHealth | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [currentJobId, setCurrentJobId] = useState<string | null>(null);
   const [resumableJob, setResumableJob] = useState<{
     jobId: string;
     remaining: number;
   } | null>(null);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const [abLoop, setAbLoop] = useState<AbLoopRange | null>(null);
+  const [togglePlaySignal, setTogglePlaySignal] = useState(0);
+  const [glossaryOpen, setGlossaryOpen] = useState(false);
+  const [glossaryCount, setGlossaryCount] = useState(0);
+  const [retranslatingCueId, setRetranslatingCueId] = useState<number | null>(
+    null,
+  );
+  const [shortcutHintOpen, setShortcutHintOpen] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressText, setProgressText] = useState<string | null>(
     "貼上影片網址、選擇本地影片，或直接把影片拖進視窗即可開始",
@@ -169,11 +189,46 @@ export default function App() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [toggleSidebar]);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const dragDepthRef = useRef(0);
   const hasRestoredSessionRef = useRef(false);
   const hasPromptedSetupRef = useRef(false);
+  const lastSavedPosMsRef = useRef(0);
+  const lastSaveTsRef = useRef(0);
+  const currentTimeMsRef = useRef(1000);
+  const currentJobIdRef = useRef<string | null>(null);
 
   const readNdjsonStream = useCallback(async (res: Response) => {
     if (!res.ok || !res.body) {
@@ -200,6 +255,18 @@ export default function App() {
 
         if (event.type === "job" && event.job_id) {
           setActiveJobId(event.job_id);
+          setCurrentJobId(event.job_id);
+          currentJobIdRef.current = event.job_id;
+          setAbLoop(null);
+          const restoredPos = event.last_position_ms ?? 0;
+          lastSavedPosMsRef.current = restoredPos;
+          if (restoredPos > 2000) {
+            setCurrentTimeMs(restoredPos);
+            setSeekRequest((prev) => ({
+              seconds: restoredPos / 1000,
+              seq: (prev?.seq ?? 0) + 1,
+            }));
+          }
           const kind = event.kind ?? "youtube";
           saveSession({
             jobId: event.job_id,
@@ -373,6 +440,19 @@ export default function App() {
     }
   }, []);
 
+  const refreshGlossary = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/glossary`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { entries?: unknown[] };
+      setGlossaryCount(data.entries?.length ?? 0);
+    } catch {
+      // ignore offline error
+    }
+  }, []);
+
   const startLocalPathTranscribe = useCallback(
     async (filePath: string, fileName: string, siblingSrt: SiblingSrtInfo | null) => {
       setSourceTab("media");
@@ -460,6 +540,7 @@ export default function App() {
 
     async function restoreOnBackendReady() {
       void refreshHistory();
+      void refreshGlossary();
 
       const stored = loadSession();
       if (stored?.jobId) {
@@ -484,7 +565,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [health?.online, attachToJobStream, refreshHistory]);
+  }, [health?.online, attachToJobStream, refreshHistory, refreshGlossary]);
 
   // 監聽從外部雙擊／拖到捷徑開啟的影片
   useEffect(() => {
@@ -725,6 +806,10 @@ export default function App() {
     abortControllerRef.current?.abort();
     saveSession(null);
     setActiveJobId(null);
+    setCurrentJobId(null);
+    currentJobIdRef.current = null;
+    setAbLoop(null);
+    setPlaybackRate(1);
     setResumableJob(null);
     setSiblingSrtOffer(null);
     setSelectedMediaPath(null);
@@ -804,12 +889,283 @@ export default function App() {
     }
   };
 
-  const handleSelectCue = (cue: SubtitleCue) => {
-    setCurrentTimeMs(cue.start + 50);
+  const seekToMs = useCallback((ms: number) => {
+    const clamped = Math.max(0, ms);
+    setCurrentTimeMs(clamped);
+    currentTimeMsRef.current = clamped;
     setSeekRequest((prev) => ({
-      seconds: cue.start / 1000,
+      seconds: clamped / 1000,
       seq: (prev?.seq ?? 0) + 1,
     }));
+  }, []);
+
+  const handleTimeUpdateMs = useCallback((ms: number) => {
+    setCurrentTimeMs(ms);
+    currentTimeMsRef.current = ms;
+    const jobId = currentJobIdRef.current;
+    if (!jobId) return;
+    const now = Date.now();
+    if (
+      now - lastSaveTsRef.current >= 3000 &&
+      Math.abs(ms - lastSavedPosMsRef.current) >= 2000
+    ) {
+      lastSaveTsRef.current = now;
+      lastSavedPosMsRef.current = ms;
+      void fetch(`${API_BASE_URL}/jobs/${jobId}/position`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ position_ms: Math.round(ms) }),
+      }).catch(() => {});
+    }
+  }, []);
+
+  // 離開或關閉視窗前補存目前播放進度
+  useEffect(() => {
+    const flushPosition = () => {
+      const jobId = currentJobIdRef.current;
+      const pos = Math.round(currentTimeMsRef.current);
+      if (!jobId || pos < 2000) return;
+      void fetch(`${API_BASE_URL}/jobs/${jobId}/position`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ position_ms: pos }),
+        keepalive: true,
+      }).catch(() => {});
+    };
+    window.addEventListener("beforeunload", flushPosition);
+    return () => window.removeEventListener("beforeunload", flushPosition);
+  }, []);
+
+  const jumpPrevCue = useCallback(() => {
+    if (cues.length === 0) return;
+    const now = currentTimeMsRef.current;
+    let targetIdx = 0;
+    for (let i = cues.length - 1; i >= 0; i -= 1) {
+      if (cues[i].start < now - 600) {
+        targetIdx = i;
+        break;
+      }
+    }
+    seekToMs(cues[targetIdx].start);
+  }, [cues, seekToMs]);
+
+  const jumpNextCue = useCallback(() => {
+    if (cues.length === 0) return;
+    const now = currentTimeMsRef.current;
+    const next = cues.find((c) => c.start > now + 150);
+    if (next) {
+      seekToMs(next.start);
+    }
+  }, [cues, seekToMs]);
+
+  const replayCurrentCue = useCallback(() => {
+    if (cues.length === 0) return;
+    if (activeCue) {
+      seekToMs(activeCue.start);
+      return;
+    }
+    const now = currentTimeMsRef.current;
+    for (let i = cues.length - 1; i >= 0; i -= 1) {
+      if (cues[i].start <= now) {
+        seekToMs(cues[i].start);
+        return;
+      }
+    }
+    seekToMs(cues[0].start);
+  }, [activeCue, cues, seekToMs]);
+
+  const handleToggleAbLoop = useCallback(() => {
+    const now = currentTimeMsRef.current;
+    setAbLoop((prev) => {
+      if (!prev) {
+        return { startMs: now, endMs: null };
+      }
+      if (prev.endMs === null) {
+        const startMs = Math.min(prev.startMs, now);
+        const endMs = Math.max(prev.startMs + 500, now);
+        seekToMs(startMs);
+        return { startMs, endMs };
+      }
+      return null;
+    });
+  }, [seekToMs]);
+
+  const handleLoopActiveCue = useCallback(() => {
+    if (!activeCue) return;
+    setAbLoop((prev) => {
+      if (
+        prev &&
+        prev.startMs === activeCue.start &&
+        prev.endMs === activeCue.end
+      ) {
+        return null;
+      }
+      seekToMs(activeCue.start);
+      return { startMs: activeCue.start, endMs: activeCue.end };
+    });
+  }, [activeCue, seekToMs]);
+
+  const adjustPlaybackRate = useCallback((delta: number) => {
+    setPlaybackRate((prev) => {
+      const idx = PLAYBACK_RATES.findIndex((r) => Math.abs(r - prev) < 0.01);
+      const safeIdx = idx === -1 ? 2 : idx;
+      const nextIdx = Math.max(
+        0,
+        Math.min(PLAYBACK_RATES.length - 1, safeIdx + delta),
+      );
+      return PLAYBACK_RATES[nextIdx];
+    });
+  }, []);
+
+  // 全域播放與逐句快捷鍵
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (settingsOpen || manualOpen || historyOpen || glossaryOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const key = e.key;
+      if ((key === "ArrowLeft" || key === "[") && cues.length > 0) {
+        e.preventDefault();
+        jumpPrevCue();
+      } else if ((key === "ArrowRight" || key === "]") && cues.length > 0) {
+        e.preventDefault();
+        jumpNextCue();
+      } else if (key === "r" || key === "R") {
+        e.preventDefault();
+        replayCurrentCue();
+      } else if (key === "l" || key === "L") {
+        e.preventDefault();
+        handleLoopActiveCue();
+      } else if (key === "a" || key === "A") {
+        e.preventDefault();
+        setAbLoop({ startMs: currentTimeMsRef.current, endMs: null });
+      } else if (key === "b" || key === "B") {
+        e.preventDefault();
+        setAbLoop((prev) => {
+          const startMs = prev ? Math.min(prev.startMs, currentTimeMsRef.current) : Math.max(0, currentTimeMsRef.current - 3000);
+          const endMs = Math.max(startMs + 500, currentTimeMsRef.current);
+          seekToMs(startMs);
+          return { startMs, endMs };
+        });
+      } else if (key === "c" || key === "C") {
+        e.preventDefault();
+        setAbLoop(null);
+      } else if (key === "-" || key === "_") {
+        e.preventDefault();
+        adjustPlaybackRate(-1);
+      } else if (key === "=" || key === "+") {
+        e.preventDefault();
+        adjustPlaybackRate(1);
+      } else if (key === "0") {
+        e.preventDefault();
+        setPlaybackRate(1);
+      } else if (key === "k" || key === "K") {
+        e.preventDefault();
+        setTogglePlaySignal((n) => n + 1);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    settingsOpen,
+    manualOpen,
+    historyOpen,
+    glossaryOpen,
+    cues.length,
+    jumpPrevCue,
+    jumpNextCue,
+    replayCurrentCue,
+    handleLoopActiveCue,
+    adjustPlaybackRate,
+    seekToMs,
+  ]);
+
+  const handleUpdateCue = useCallback(
+    async (cueId: number, patch: { zh?: string; en?: string }) => {
+      setCues((prev) =>
+        prev.map((c) =>
+          c.id === cueId
+            ? {
+                ...c,
+                zh: patch.zh !== undefined ? patch.zh : c.zh,
+                en: patch.en !== undefined ? patch.en : c.en,
+              }
+            : c,
+        ),
+      );
+      const jobId = currentJobIdRef.current;
+      if (!jobId) return;
+      try {
+        await fetch(`${API_BASE_URL}/jobs/${jobId}/cues/${cueId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+      } catch {
+        // ignore offline error
+      }
+    },
+    [],
+  );
+
+  const handleRetranslateCue = useCallback(
+    async (cueId: number, instruction?: string) => {
+      const jobId = currentJobIdRef.current;
+      if (!jobId) return;
+      setRetranslatingCueId(cueId);
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/jobs/${jobId}/cues/${cueId}/retranslate`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ instruction: instruction || null }),
+          },
+        );
+        if (!res.ok) {
+          const detail = await res.text();
+          throw new Error(detail || `HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as {
+          cue?: { zh?: string; en?: string };
+        };
+        if (data.cue) {
+          setCues((prev) =>
+            prev.map((c) =>
+              c.id === cueId
+                ? {
+                    ...c,
+                    zh: data.cue?.zh ?? c.zh,
+                    en: data.cue?.en ?? c.en,
+                  }
+                : c,
+            ),
+          );
+          setProgressText(`已使用目前模型與詞彙表重翻第 ${cueId} 句`);
+        }
+      } catch (err) {
+        setProgressText(
+          `單句重翻失敗：${err instanceof Error ? err.message : "無法連線後端"}`,
+        );
+      } finally {
+        setRetranslatingCueId(null);
+      }
+    },
+    [],
+  );
+
+  const handleSelectCue = (cue: SubtitleCue) => {
+    seekToMs(cue.start);
   };
 
   // 全視窗拖放本地影片或字幕檔
@@ -861,512 +1217,816 @@ export default function App() {
     }
   };
 
+  const completedHistoryJobs = useMemo(
+    () => historyJobs.filter((j) => j.completed > 0),
+    [historyJobs],
+  );
+
+  const isWinOverlay = Boolean(desktop && desktop.platform !== "darwin");
+  const isMacTitlebar = Boolean(desktop && desktop.platform === "darwin");
+
+  const statusIndicator = !health ? (
+    <>
+      <Loader2 className="h-3 w-3 shrink-0 animate-spin text-amber-400" />
+      <span className="truncate text-[#c8cce0]">正在連線本地後端...</span>
+    </>
+  ) : health.configured === false ? (
+    <>
+      <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
+      <span className="truncate text-amber-200">尚未設定引擎（點此設定）</span>
+    </>
+  ) : health.model_status === "ready" ? (
+    <>
+      <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+      <span className="truncate text-[#c8cce0]">
+        {health.backend} · {health.model ?? "ready"}
+      </span>
+    </>
+  ) : health.model_status === "loading" ? (
+    <>
+      <Loader2 className="h-3 w-3 shrink-0 animate-spin text-amber-400" />
+      <span className="truncate text-amber-200">
+        模型載入中 · {health.model ?? "..."}
+      </span>
+    </>
+  ) : health.model_status === "error" ? (
+    <>
+      <span className="h-2 w-2 shrink-0 rounded-full bg-rose-400" />
+      <span className="truncate text-rose-300">模型載入失敗</span>
+    </>
+  ) : (
+    <>
+      <span className="h-2 w-2 shrink-0 rounded-full bg-sky-400" />
+      <span className="truncate text-[#c8cce0]">
+        {health.backend} · 待命（{health.model ?? "尚未載入"}）
+      </span>
+    </>
+  );
+
   return (
     <div
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className="relative min-h-screen bg-[radial-gradient(ellipse_at_top,_rgba(20,184,166,0.12),_transparent_55%)]"
+      className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#181a24] text-[#e4e6f0] select-none"
     >
       {isDraggingFile && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/80 backdrop-blur-sm">
-          <div className="rounded-3xl border-2 border-dashed border-teal-400/70 bg-zinc-900/90 px-10 py-8 text-center shadow-2xl space-y-2">
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[#10121a]/80 backdrop-blur-sm">
+          <div className="space-y-2 rounded-3xl border-2 border-dashed border-teal-400/70 bg-[#1e202c]/95 px-10 py-8 text-center shadow-2xl">
             <Film className="mx-auto h-10 w-10 text-teal-400" />
             <p className="text-base font-semibold text-white">
               放開即可直接開啟本地影片或字幕檔
             </p>
-            <p className="text-xs text-zinc-400">
+            <p className="text-xs text-[#969bb0]">
               桌面版直連磁碟路徑，免上傳、支援 .mp4 / .webm / .mkv / .mp3 / .wav / .srt
             </p>
           </div>
         </div>
       )}
 
-      {/* Top Bar */}
-      <header className="border-b border-white/10 bg-zinc-950/70 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <img
-              src="/icon.png"
-              alt="EchoSub"
-              className="h-9 w-9 rounded-xl shadow-sm ring-1 ring-white/10"
-            />
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base font-semibold tracking-tight text-white">
-                  EchoSub
-                </h1>
-                <span className="rounded-md bg-teal-500/15 px-1.5 py-0.5 text-[11px] font-medium text-teal-300 ring-1 ring-teal-400/30">
-                  Desktop
-                </span>
-              </div>
-              <p className="text-xs text-zinc-400">
-                貼上影片網址或直接拖進本地影片，本機即時生成雙語字幕
-              </p>
-            </div>
-          </div>
+      {/* AGY-style Integrated Frameless Top Bar */}
+      <header
+        className={`app-drag flex h-10 shrink-0 items-center justify-between gap-2 bg-[#181a24] px-3 ${
+          isMacTitlebar ? "pl-20" : ""
+        } ${isWinOverlay ? "pr-[142px]" : ""}`}
+      >
+        <div className="app-no-drag flex min-w-0 items-center gap-1.5">
+          <img
+            src="/icon.png"
+            alt="EchoSub"
+            className="h-5 w-5 shrink-0 rounded-md ring-1 ring-white/10"
+          />
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            title={sidebarOpen ? "收合左側導覽欄 (Ctrl+B)" : "展開左側導覽欄 (Ctrl+B)"}
+            aria-label={sidebarOpen ? "收合左側導覽欄" : "展開左側導覽欄"}
+            className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
+              sidebarOpen
+                ? "bg-white/[0.08] text-[#e4e6f0]"
+                : "text-[#969bb0] hover:bg-white/[0.06] hover:text-white"
+            }`}
+          >
+            <PanelLeft className="h-4 w-4" />
+          </button>
 
-          <div className="flex items-center gap-2">
+          <div className="ml-1 flex min-w-0 items-center gap-2 text-xs">
+            <span className="font-semibold tracking-tight text-[#e4e6f0]">
+              EchoSub
+            </span>
+            {selectedMediaName && (
+              <>
+                <span className="text-[#565b70]">/</span>
+                <span className="max-w-[260px] truncate text-[#969bb0]">
+                  {selectedMediaName}
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="app-no-drag flex items-center gap-2">
+          {isProcessing && (
+            <button
+              type="button"
+              onClick={handleCancelJob}
+              className="flex items-center gap-1.5 rounded-md border border-rose-500/30 bg-rose-500/15 px-2.5 py-1 text-xs font-medium text-rose-300 transition hover:bg-rose-500/25"
+            >
+              <Square className="h-3 w-3 fill-current" />
+              停止任務
+            </button>
+          )}
+
+          {!isProcessing && resumableJob && resumableJob.remaining > 0 && (
+            <button
+              type="button"
+              onClick={handleResumeJob}
+              className="flex items-center gap-1.5 rounded-md border border-teal-400/35 bg-teal-500/15 px-2.5 py-1 text-xs font-medium text-teal-200 transition hover:bg-teal-500/25"
+            >
+              <Play className="h-3 w-3 fill-current" />
+              繼續翻譯（剩 {resumableJob.remaining} 句）
+            </button>
+          )}
+
+          {!sidebarOpen && (
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
               title="點擊開啟翻譯引擎與模型設定"
-              className="flex items-center gap-2 rounded-full border border-white/10 bg-zinc-900/80 px-3 py-1 text-xs transition hover:border-teal-400/40 hover:bg-zinc-900"
+              className="hidden max-w-[240px] items-center gap-1.5 rounded-md bg-white/[0.05] px-2.5 py-1 text-[11px] transition hover:bg-white/[0.09] sm:flex"
             >
-              {!health ? (
-                <>
-                  <Loader2 className="h-3 w-3 animate-spin text-amber-400" />
-                  <span className="text-zinc-300">正在連線本地後端...</span>
-                </>
-              ) : health.configured === false ? (
-                <>
-                  <span className="h-2 w-2 rounded-full bg-amber-400" />
-                  <span className="text-amber-200">尚未設定引擎（點此設定）</span>
-                </>
-              ) : health.model_status === "ready" ? (
-                <>
-                  <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                  <span className="text-zinc-300">
-                    {health.backend} · {health.model ?? "ready"}
-                  </span>
-                </>
-              ) : health.model_status === "loading" ? (
-                <>
-                  <Loader2 className="h-3 w-3 animate-spin text-amber-400" />
-                  <span className="text-amber-200">
-                    模型下載／載入中 · {health.model ?? "..."}
-                  </span>
-                </>
-              ) : health.model_status === "error" ? (
-                <>
-                  <span className="h-2 w-2 rounded-full bg-rose-400" />
-                  <span className="text-rose-300">模型載入失敗（點此檢查）</span>
-                </>
-              ) : (
-                <>
-                  <span className="h-2 w-2 rounded-full bg-sky-400" />
-                  <span className="text-zinc-300">
-                    {health.backend} · 待命（{health.model ?? "尚未載入"}）
-                  </span>
-                </>
-              )}
+              {statusIndicator}
             </button>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/10"
-            >
-              <Settings className="h-3.5 w-3.5 text-teal-400" />
-              設定
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setManualOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/10"
-            >
-              <BookOpen className="h-3.5 w-3.5 text-teal-400" />
-              操作手冊
-            </button>
-
-            {desktop && (
-              <button
-                type="button"
-                disabled={isRestartingBackend}
-                onClick={handleRestartBackend}
-                title="重新啟動本地翻譯後端（修改 .env 後可用）"
-                className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:bg-white/10 disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${isRestartingBackend ? "animate-spin" : ""}`}
-                />
-                重啟後端
-              </button>
-            )}
-
-            {isProcessing && (
-              <button
-                type="button"
-                onClick={handleCancelJob}
-                className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/25"
-              >
-                <Square className="h-3 w-3 fill-current" />
-                停止任務
-              </button>
-            )}
-
-            {!isProcessing && resumableJob && resumableJob.remaining > 0 && (
-              <button
-                type="button"
-                onClick={handleResumeJob}
-                className="flex items-center gap-1.5 rounded-lg border border-teal-400/40 bg-teal-500/20 px-3 py-1.5 text-xs font-medium text-teal-200 transition hover:bg-teal-500/30"
-              >
-                <Play className="h-3 w-3 fill-current" />
-                繼續翻譯（剩 {resumableJob.remaining} 句）
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleOpenHistory}
-              className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/10"
-            >
-              <History className="h-3.5 w-3.5 text-teal-400" />
-              歷史紀錄
-              {historyJobs.filter((j) => j.completed > 0).length > 0 && (
-                <span className="rounded-full bg-teal-500/20 px-1.5 py-0.2 text-[10px] text-teal-300">
-                  {historyJobs.filter((j) => j.completed > 0).length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleLoadDemo}
-              className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/10"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-teal-400" />
-              載入範例
-            </button>
-          </div>
+          )}
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-4 sm:px-6 space-y-4">
-        {health?.model_status === "error" && (
-          <div className="flex items-start gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-            <div className="space-y-1">
-              <p className="font-medium text-rose-100">
-                翻譯模型載入失敗：{health.model_error || "請檢查 echosub-api/.env 設定"}
-              </p>
-              <p className="text-rose-200/80">
-                可在{" "}
-                <code className="rounded bg-black/30 px-1 py-0.5">echosub-api/.env</code>{" "}
-                改設{" "}
-                <code className="rounded bg-black/30 px-1 py-0.5">
-                  TRANSLATOR_BACKEND=openai
-                </code>{" "}
-                接本機 Ollama 或雲端 API，修改後按右上角「重啟後端」即可生效。
+      {/* Body Row: Collapsible Left Nav Bar + Full-Bleed Main Workspace */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Left Navigation Sidebar */}
+        <aside
+          aria-label="主導覽欄"
+          className={`flex shrink-0 flex-col overflow-hidden bg-[#181a24] transition-[width,opacity] duration-200 ease-out ${
+            sidebarOpen
+              ? "w-60 opacity-100"
+              : "pointer-events-none w-0 opacity-0"
+          }`}
+        >
+          <div className="flex h-full w-60 flex-col px-2.5 pb-3 pt-1">
+            {/* Brand Summary */}
+            <div className="mb-3 px-2 pt-1">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-semibold tracking-tight text-white">
+                  EchoSub
+                </span>
+                <span className="rounded bg-teal-500/15 px-1.5 py-0.5 text-[10px] font-medium text-teal-300 ring-1 ring-teal-400/25">
+                  Desktop
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-[#82879e]">
+                本機即時生成雙語字幕劇院
               </p>
             </div>
-          </div>
-        )}
 
-        {siblingSrtOffer && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-400/30 bg-teal-500/10 px-4 py-2.5 text-xs text-teal-100">
-            <span>
-              偵測到影片同目錄已有字幕檔{" "}
-              <strong className="font-semibold text-white">
-                {siblingSrtOffer.fileName}
-              </strong>
-              ，要直接載入而不重跑 Whisper 嗎？
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleApplySiblingSrt}
-                className="rounded-lg bg-teal-400 px-3 py-1 font-medium text-zinc-950 transition hover:bg-teal-300"
-              >
-                直接套用此字幕
-              </button>
-              <button
-                type="button"
-                onClick={() => setSiblingSrtOffer(null)}
-                className="rounded-lg border border-white/15 px-2.5 py-1 text-zinc-300 transition hover:bg-white/10"
-              >
-                忽略
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Source Bar */}
-        <section className="rounded-2xl border border-white/10 bg-zinc-900/50 p-3.5 backdrop-blur-md space-y-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: "youtube", label: "線上影片網址", icon: Link2 },
-                { id: "media", label: "本地影片 / 音檔 (Whisper)", icon: Film },
-                { id: "srt", label: "開啟 SRT / VTT", icon: FileText },
-              ] as const
-            ).map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  setSourceTab(id);
-                  if (id === "media" && selectedMediaPath && !isLocalMedia) {
-                    setIsLocalMedia(true);
-                    setActiveUrl(
-                      `${API_BASE_URL}/media/local?path=${encodeURIComponent(selectedMediaPath)}`,
-                    );
-                  } else if (id === "youtube" && isLocalMedia && inputUrl.trim()) {
-                    setIsLocalMedia(false);
-                    setActiveUrl(inputUrl.trim());
-                  }
-                }}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                  sourceTab === id
-                    ? "bg-teal-500/20 text-teal-300 ring-1 ring-teal-400/40"
-                    : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {sourceTab === "youtube" && (
-            <form
-              onSubmit={(e) => handleYouTubeSubmit(e, true)}
-              className="flex flex-col gap-2 sm:flex-row"
+            {/* Primary Action Pill (AGY style) */}
+            <button
+              type="button"
+              disabled={isProcessing}
+              onClick={() => {
+                setSourceTab("media");
+                void handlePickLocalMedia(true);
+              }}
+              className="mb-3 flex w-full items-center justify-between rounded-xl border border-white/[0.09] bg-[#242736] px-3 py-2 text-xs font-medium text-[#e4e6f0] shadow-sm transition hover:border-teal-400/35 hover:bg-[#2b2f40] disabled:opacity-50"
             >
-              <input
-                type="url"
-                value={inputUrl}
-                onChange={(e) => setInputUrl(e.target.value)}
-                placeholder="貼上 YouTube / ok.ru / Bilibili / Vimeo 等影片網址（沒字幕會自動跑 Whisper）"
-                className="flex-1 rounded-xl border border-white/10 bg-zinc-950/80 px-3.5 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-teal-500/60 focus:outline-none"
-              />
-              <div className="flex gap-2">
-                <button
-                  type="submit"
-                  disabled={isProcessing}
-                  className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-teal-500 px-4 py-2 text-sm font-medium text-zinc-950 transition hover:bg-teal-400 disabled:opacity-50 sm:flex-none"
-                >
-                  {isProcessing ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-4 w-4" />
-                  )}
-                  抓字幕並翻譯
-                </button>
+              <span className="flex items-center gap-2">
+                <FolderOpen className="h-3.5 w-3.5 text-teal-400" />
+                開啟本地影片
+              </span>
+              <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-[#82879e]">
+                拖放
+              </span>
+            </button>
+
+            {/* Primary Navigation Links */}
+            <nav className="space-y-0.5">
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-[#c8cce0] transition hover:bg-white/[0.06] hover:text-white"
+              >
+                <Settings className="h-4 w-4 text-[#8c92aa]" />
+                <span>設定</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setManualOpen(true)}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-[#c8cce0] transition hover:bg-white/[0.06] hover:text-white"
+              >
+                <BookOpen className="h-4 w-4 text-[#8c92aa]" />
+                <span>操作手冊</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenHistory}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium text-[#c8cce0] transition hover:bg-white/[0.06] hover:text-white"
+              >
+                <span className="flex items-center gap-2.5">
+                  <History className="h-4 w-4 text-[#8c92aa]" />
+                  <span>歷史紀錄</span>
+                </span>
+                {completedHistoryJobs.length > 0 && (
+                  <span className="rounded-full bg-teal-500/15 px-1.5 py-0.5 text-[10px] font-medium text-teal-300">
+                    {completedHistoryJobs.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLoadDemo}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-[#c8cce0] transition hover:bg-white/[0.06] hover:text-white"
+              >
+                <Sparkles className="h-4 w-4 text-[#8c92aa]" />
+                <span>載入範例</span>
+              </button>
+
+              {desktop && (
                 <button
                   type="button"
-                  onClick={(e) => handleYouTubeSubmit(e, false)}
-                  className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-sm text-zinc-200 transition hover:bg-white/10"
+                  disabled={isRestartingBackend}
+                  onClick={handleRestartBackend}
+                  title="重新啟動本地翻譯後端（修改 .env 後可用）"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-[#c8cce0] transition hover:bg-white/[0.06] hover:text-white disabled:opacity-50"
                 >
-                  <Play className="h-3.5 w-3.5" />
-                  僅播放
+                  <RefreshCw
+                    className={`h-4 w-4 text-[#8c92aa] ${
+                      isRestartingBackend ? "animate-spin text-teal-400" : ""
+                    }`}
+                  />
+                  <span>重啟後端</span>
                 </button>
-              </div>
-            </form>
-          )}
-
-          {sourceTab === "media" && (
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                disabled={isProcessing}
-                onClick={() => handlePickLocalMedia(true)}
-                className="flex items-center gap-2 rounded-xl bg-teal-500 px-4 py-2 text-sm font-medium text-zinc-950 transition hover:bg-teal-400 disabled:opacity-50"
-              >
-                <FolderOpen className="h-4 w-4" />
-                選擇本地影片並產生字幕
-              </button>
-              <button
-                type="button"
-                onClick={() => handlePickLocalMedia(false)}
-                className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:bg-white/10"
-              >
-                <Play className="h-3.5 w-3.5" />
-                僅載入影片（自動找同目錄字幕）
-              </button>
-              <span className="truncate text-xs text-zinc-400">
-                {selectedMediaName
-                  ? `目前檔案：${selectedMediaName}`
-                  : "支援直接把檔案拖進視窗，直連本機磁碟免上傳"}
-              </span>
-            </div>
-          )}
-
-          {sourceTab === "srt" && (
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handlePickSrtDialog}
-                className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-zinc-950/70 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-teal-400/50"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                選擇 .srt / .vtt 檔
-              </button>
-              <button
-                type="button"
-                disabled={!selectedSrtFile || isProcessing}
-                onClick={handleTranslateSrt}
-                className="flex items-center gap-1.5 rounded-xl bg-teal-500 px-4 py-2 text-xs font-medium text-zinc-950 transition hover:bg-teal-400 disabled:opacity-40"
-              >
-                {isProcessing ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Languages className="h-3.5 w-3.5" />
-                )}
-                串流翻譯成雙語
-              </button>
-              {selectedSrtFile && (
-                <span className="text-xs text-zinc-400">
-                  {selectedSrtFile.name}
-                </span>
               )}
-            </div>
-          )}
-        </section>
+            </nav>
 
-        {/* Main Cinema Workspace */}
-        <section className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
-          {/* Left: Video + Subtitle Control Bar */}
-          <div className="space-y-3">
-            {sourceTab === "media" && !isLocalMedia ? (
-              <div
-                role="button"
-                tabIndex={0}
-                onClick={() => void handlePickLocalMedia(true)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    void handlePickLocalMedia(true);
-                  }
-                }}
-                className="flex aspect-video w-full cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-white/15 bg-zinc-950/80 p-8 text-center transition hover:border-teal-400/50 hover:bg-zinc-900/70 space-y-4"
-              >
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-teal-500/15 ring-1 ring-teal-400/30">
-                  <Film className="h-7 w-7 text-teal-400" />
-                </div>
-                <div className="space-y-1.5">
-                  <p className="text-base font-semibold text-zinc-100">
-                    選擇本地影片，或直接把檔案拖曳到這裡
-                  </p>
-                  <p className="text-xs text-zinc-400">
-                    直連本機磁碟免上傳，支援 .mp4 / .mkv / .webm / .mov / .mp3 / .wav
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center justify-center gap-2.5">
-                  <span className="inline-flex items-center gap-1.5 rounded-xl bg-teal-500 px-4 py-2 text-xs font-medium text-zinc-950">
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    選擇影片並產生雙語字幕
-                  </span>
+            {/* Recent History List (AGY Projects-style list) */}
+            <div className="mt-5 flex min-h-0 flex-1 flex-col overflow-hidden">
+              <div className="mb-1.5 flex items-center justify-between px-2.5">
+                <span className="text-[11px] font-medium tracking-wide text-[#6e7389]">
+                  最近紀錄
+                </span>
+                {completedHistoryJobs.length > 0 && (
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void handlePickLocalMedia(false);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:bg-white/10"
+                    onClick={handleOpenHistory}
+                    className="text-[11px] text-[#7c829b] transition hover:text-[#c8cce0]"
                   >
-                    <Play className="h-3.5 w-3.5" />
-                    僅載入影片
+                    全部
+                  </button>
+                )}
+              </div>
+
+              <div className="flex-1 space-y-0.5 overflow-y-auto pr-0.5">
+                {completedHistoryJobs.length === 0 ? (
+                  <p className="px-2.5 py-1.5 text-[11px] text-[#63687e]">
+                    尚無已完成的翻譯紀錄
+                  </p>
+                ) : (
+                  completedHistoryJobs.slice(0, 8).map((job) => (
+                    <button
+                      key={job.job_id}
+                      type="button"
+                      onClick={() => void handleSelectHistoryJob(job)}
+                      title={job.file_name}
+                      className={`group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                        activeJobId === job.job_id
+                          ? "bg-white/[0.09] text-white"
+                          : "text-[#9ca1b6] hover:bg-white/[0.05] hover:text-[#e4e6f0]"
+                      }`}
+                    >
+                      <span className="truncate">{job.file_name}</span>
+                      <span className="shrink-0 font-mono text-[10px] text-[#686d82] group-hover:text-[#969bb0]">
+                        {job.completed}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Bottom Pinned Engine Status */}
+            <div className="mt-2 border-t border-white/[0.06] pt-2.5">
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                title="點擊開啟翻譯引擎與模型設定"
+                className="flex w-full items-center gap-2 rounded-xl border border-white/[0.06] bg-[#1e202c] px-2.5 py-2 text-left text-[11px] transition hover:border-teal-400/35 hover:bg-[#242736]"
+              >
+                {statusIndicator}
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Workspace Canvas */}
+        <main
+          className={`flex min-w-0 flex-1 flex-col overflow-y-auto border-t border-white/[0.06] bg-[#1e202c] transition-[border-radius] duration-200 ${
+            sidebarOpen ? "rounded-tl-xl border-l" : ""
+          }`}
+        >
+          <div className="flex flex-1 flex-col space-y-3.5 p-4 lg:p-5">
+            {health?.model_status === "error" && (
+              <div className="flex items-start gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200 select-text">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <div className="space-y-1">
+                  <p className="font-medium text-rose-100">
+                    翻譯模型載入失敗：{health.model_error || "請檢查 echosub-api/.env 設定"}
+                  </p>
+                  <p className="text-rose-200/80">
+                    可在{" "}
+                    <code className="rounded bg-black/30 px-1 py-0.5">echosub-api/.env</code>{" "}
+                    改設{" "}
+                    <code className="rounded bg-black/30 px-1 py-0.5">
+                      TRANSLATOR_BACKEND=openai
+                    </code>{" "}
+                    接本機 Ollama 或雲端 API，修改後按左側導覽欄「重啟後端」即可生效。
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {siblingSrtOffer && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-400/30 bg-teal-500/10 px-4 py-2.5 text-xs text-teal-100">
+                <span>
+                  偵測到影片同目錄已有字幕檔{" "}
+                  <strong className="font-semibold text-white">
+                    {siblingSrtOffer.fileName}
+                  </strong>
+                  ，要直接載入而不重跑 Whisper 嗎？
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleApplySiblingSrt}
+                    className="rounded-lg bg-teal-400 px-3 py-1 font-medium text-zinc-950 transition hover:bg-teal-300"
+                  >
+                    直接套用此字幕
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSiblingSrtOffer(null)}
+                    className="rounded-lg border border-white/15 px-2.5 py-1 text-[#c8cce0] transition hover:bg-white/10"
+                  >
+                    忽略
                   </button>
                 </div>
               </div>
-            ) : (
-              <EchoSubPlayer
-                videoUrl={activeUrl}
-                isLocalMedia={isLocalMedia}
-                activeCue={activeCue}
-                displayMode={displayMode}
-                fontScale={fontScale}
-                bgOpacity={bgOpacity}
-                resetSignal={resetSignal}
-                seekRequest={seekRequest}
-                onTimeUpdateMs={setCurrentTimeMs}
-              />
             )}
 
-            {/* Subtitle Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-zinc-900/50 px-4 py-3 text-xs backdrop-blur-md">
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="flex items-center rounded-lg bg-zinc-950/80 p-0.5 ring-1 ring-white/10">
-                  {(
-                    [
-                      { id: "bilingual", label: "中英雙語" },
-                      { id: "zh", label: "僅中文" },
-                      { id: "en", label: "僅原文" },
-                    ] as const
-                  ).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setDisplayMode(item.id)}
-                      className={`rounded-md px-2.5 py-1 transition ${
-                        displayMode === item.id
-                          ? "bg-teal-500/20 font-medium text-teal-300"
-                          : "text-zinc-400 hover:text-zinc-200"
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
+            {/* Compact Source Bar */}
+            <section className="space-y-2.5 rounded-xl border border-white/[0.06] bg-[#242736]/75 p-3">
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    { id: "youtube", label: "線上影片網址", icon: Link2 },
+                    { id: "media", label: "本地影片 / 音檔 (Whisper)", icon: Film },
+                    { id: "srt", label: "開啟 SRT / VTT", icon: FileText },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      setSourceTab(id);
+                      if (id === "media" && selectedMediaPath && !isLocalMedia) {
+                        setIsLocalMedia(true);
+                        setActiveUrl(
+                          `${API_BASE_URL}/media/local?path=${encodeURIComponent(selectedMediaPath)}`,
+                        );
+                      } else if (id === "youtube" && isLocalMedia && inputUrl.trim()) {
+                        setIsLocalMedia(false);
+                        setActiveUrl(inputUrl.trim());
+                      }
+                    }}
+                    className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                      sourceTab === id
+                        ? "bg-teal-500/15 text-teal-300 ring-1 ring-teal-400/35"
+                        : "text-[#969bb0] hover:bg-white/[0.05] hover:text-[#e4e6f0]"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                ))}
+              </div>
 
-                <div className="flex items-center gap-1 rounded-lg bg-zinc-950/80 p-0.5 ring-1 ring-white/10">
-                  {(["sm", "md", "lg"] as const).map((size) => (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() => setFontScale(size)}
-                      className={`rounded-md px-2 py-1 uppercase transition ${
-                        fontScale === size
-                          ? "bg-white/15 font-medium text-white"
-                          : "text-zinc-400 hover:text-zinc-200"
-                      }`}
-                    >
-                      {size}
-                    </button>
-                  ))}
-                </div>
-
-                <label className="flex items-center gap-2 text-zinc-400">
-                  <span>底色</span>
+              {sourceTab === "youtube" && (
+                <form
+                  onSubmit={(e) => handleYouTubeSubmit(e, true)}
+                  className="flex flex-col gap-2 sm:flex-row"
+                >
                   <input
-                    type="range"
-                    min={0.2}
-                    max={0.95}
-                    step={0.05}
-                    value={bgOpacity}
-                    onChange={(e) => setBgOpacity(Number(e.target.value))}
-                    className="h-1.5 w-16 accent-teal-400"
+                    type="url"
+                    value={inputUrl}
+                    onChange={(e) => setInputUrl(e.target.value)}
+                    placeholder="貼上 YouTube / ok.ru / Bilibili / Vimeo 等影片網址（沒字幕會自動跑 Whisper）"
+                    className="flex-1 rounded-lg border border-white/[0.08] bg-[#161822] px-3 py-1.5 text-sm text-[#e4e6f0] placeholder:text-[#686d82] focus:border-teal-400/50 focus:outline-none select-text"
                   />
-                </label>
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      disabled={isProcessing}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-teal-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-teal-400 disabled:opacity-50 sm:flex-none"
+                    >
+                      {isProcessing ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      抓字幕並翻譯
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => handleYouTubeSubmit(e, false)}
+                      className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-xs text-[#c8cce0] transition hover:bg-white/[0.08]"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      僅播放
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {sourceTab === "media" && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => handlePickLocalMedia(true)}
+                    className="flex items-center gap-1.5 rounded-lg bg-teal-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-teal-400 disabled:opacity-50"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    選擇本地影片並產生字幕
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePickLocalMedia(false)}
+                    className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-[#c8cce0] transition hover:bg-white/[0.08]"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    僅載入影片（自動找同目錄字幕）
+                  </button>
+                  <span className="truncate text-xs text-[#82879e] select-text">
+                    {selectedMediaName
+                      ? `目前檔案：${selectedMediaName}`
+                      : "支援直接把檔案拖進視窗，直連本機磁碟免上傳"}
+                  </span>
+                </div>
+              )}
+
+              {sourceTab === "srt" && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handlePickSrtDialog}
+                    className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#161822] px-3 py-1.5 text-xs font-medium text-[#c8cce0] transition hover:border-teal-400/50"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    選擇 .srt / .vtt 檔
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!selectedSrtFile || isProcessing}
+                    onClick={handleTranslateSrt}
+                    className="flex items-center gap-1.5 rounded-lg bg-teal-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-teal-400 disabled:opacity-40"
+                  >
+                    {isProcessing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Languages className="h-3.5 w-3.5" />
+                    )}
+                    串流翻譯成雙語
+                  </button>
+                  {selectedSrtFile && (
+                    <span className="text-xs text-[#82879e]">
+                      {selectedSrtFile.name}
+                    </span>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* Main Cinema Workspace */}
+            <section className="grid flex-1 grid-cols-1 items-stretch gap-4 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px]">
+              {/* Left: Video + Subtitle Control Bar */}
+              <div className="flex flex-col space-y-3">
+                {sourceTab === "media" && !isLocalMedia ? (
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => void handlePickLocalMedia(true)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        void handlePickLocalMedia(true);
+                      }
+                    }}
+                    className="flex aspect-video w-full cursor-pointer flex-col items-center justify-center space-y-4 rounded-xl border border-dashed border-white/15 bg-[#161822]/85 p-8 text-center transition hover:border-teal-400/45 hover:bg-[#1a1d2a]"
+                  >
+                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-teal-500/15 ring-1 ring-teal-400/30">
+                      <Film className="h-6 w-6 text-teal-400" />
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-sm font-semibold text-[#e4e6f0]">
+                        選擇本地影片，或直接把檔案拖曳到這裡
+                      </p>
+                      <p className="text-xs text-[#82879e]">
+                        直連本機磁碟免上傳，支援 .mp4 / .mkv / .webm / .mov / .mp3 / .wav
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-teal-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950">
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        選擇影片並產生雙語字幕
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handlePickLocalMedia(false);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-[#c8cce0] transition hover:bg-white/[0.08]"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        僅載入影片
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <EchoSubPlayer
+                    videoUrl={activeUrl}
+                    isLocalMedia={isLocalMedia}
+                    activeCue={activeCue}
+                    displayMode={displayMode}
+                    fontScale={fontScale}
+                    bgOpacity={bgOpacity}
+                    resetSignal={resetSignal}
+                    seekRequest={seekRequest}
+                    playbackRate={playbackRate}
+                    abLoop={abLoop}
+                    togglePlaySignal={togglePlaySignal}
+                    onTimeUpdateMs={handleTimeUpdateMs}
+                  />
+                )}
+
+                {/* Playback Navigation, Speed & A-B Loop Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#242736]/75 px-3.5 py-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={cues.length === 0}
+                      onClick={jumpPrevCue}
+                      title="跳到上一句字幕（快捷鍵：← 或 [）"
+                      className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#161822] px-2 py-1 text-[#c8cce0] transition hover:border-teal-400/40 hover:text-white disabled:opacity-40"
+                    >
+                      <SkipBack className="h-3.5 w-3.5" />
+                      上一句
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cues.length === 0}
+                      onClick={replayCurrentCue}
+                      title="重播目前這一句（快捷鍵：R）"
+                      className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#161822] px-2 py-1 text-[#c8cce0] transition hover:border-teal-400/40 hover:text-white disabled:opacity-40"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      重播
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cues.length === 0}
+                      onClick={jumpNextCue}
+                      title="跳到下一句字幕（快捷鍵：→ 或 ]）"
+                      className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#161822] px-2 py-1 text-[#c8cce0] transition hover:border-teal-400/40 hover:text-white disabled:opacity-40"
+                    >
+                      下一句
+                      <SkipForward className="h-3.5 w-3.5" />
+                    </button>
+
+                    <span className="mx-1 h-4 w-px bg-white/10" />
+
+                    <button
+                      type="button"
+                      onClick={handleToggleAbLoop}
+                      title="設定 A-B 區間循環（快捷鍵：A 設起點 / B 設終點 / C 清除）"
+                      className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 transition ${
+                        abLoop
+                          ? "border-teal-400/50 bg-teal-500/20 font-medium text-teal-200"
+                          : "border-white/[0.08] bg-[#161822] text-[#c8cce0] hover:border-teal-400/40 hover:text-white"
+                      }`}
+                    >
+                      <Repeat className="h-3.5 w-3.5" />
+                      {!abLoop
+                        ? "A-B 循環"
+                        : abLoop.endMs === null
+                          ? `設 B 點（A=${formatDisplayTime(abLoop.startMs)}）`
+                          : `清除 A-B`}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!activeCue}
+                      onClick={handleLoopActiveCue}
+                      title="單句循環目前字幕（快捷鍵：L）"
+                      className={`rounded-lg border px-2 py-1 transition disabled:opacity-40 ${
+                        abLoop &&
+                        activeCue &&
+                        abLoop.startMs === activeCue.start &&
+                        abLoop.endMs === activeCue.end
+                          ? "border-amber-400/50 bg-amber-500/20 font-medium text-amber-200"
+                          : "border-white/[0.08] bg-[#161822] text-[#969bb0] hover:text-white"
+                      }`}
+                    >
+                      循環本句
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div
+                      className="flex items-center gap-0.5 rounded-lg bg-[#161822] p-0.5 ring-1 ring-white/[0.07]"
+                      title="播放倍速（快捷鍵：- 降速 / + 加速 / 0 原速）"
+                    >
+                      {PLAYBACK_RATES.map((rate) => (
+                        <button
+                          key={rate}
+                          type="button"
+                          onClick={() => setPlaybackRate(rate)}
+                          className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] transition ${
+                            Math.abs(playbackRate - rate) < 0.01
+                              ? "bg-teal-500/20 font-semibold text-teal-300"
+                              : "text-[#8c92aa] hover:text-[#e4e6f0]"
+                          }`}
+                        >
+                          {rate}x
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setShortcutHintOpen((v) => !v)}
+                      title="查看播放快捷鍵"
+                      className={`rounded-lg border p-1.5 transition ${
+                        shortcutHintOpen
+                          ? "border-teal-400/50 bg-teal-500/20 text-teal-200"
+                          : "border-white/[0.08] bg-[#161822] text-[#969bb0] hover:text-white"
+                      }`}
+                    >
+                      <Keyboard className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {shortcutHintOpen && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-teal-400/25 bg-[#161822]/90 px-3.5 py-2 text-[11px] text-[#c8cce0]">
+                    <span>
+                      <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">←</kbd>{" "}
+                      /{" "}
+                      <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">→</kbd>{" "}
+                      上下句
+                    </span>
+                    <span>
+                      <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">R</kbd>{" "}
+                      重播本句
+                    </span>
+                    <span>
+                      <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">L</kbd>{" "}
+                      循環本句
+                    </span>
+                    <span>
+                      <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">A</kbd>{" "}
+                      /{" "}
+                      <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">B</kbd>{" "}
+                      /{" "}
+                      <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">C</kbd>{" "}
+                      A-B 循環
+                    </span>
+                    <span>
+                      <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">-</kbd>{" "}
+                      /{" "}
+                      <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">+</kbd>{" "}
+                      /{" "}
+                      <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">0</kbd>{" "}
+                      倍速
+                    </span>
+                    <span>
+                      <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">K</kbd>{" "}
+                      播放／暫停
+                    </span>
+                  </div>
+                )}
+
+                {/* Subtitle Toolbar */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-white/[0.06] bg-[#242736]/75 px-3.5 py-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="flex items-center rounded-lg bg-[#161822] p-0.5 ring-1 ring-white/[0.07]">
+                      {(
+                        [
+                          { id: "bilingual", label: "中英雙語" },
+                          { id: "zh", label: "僅中文" },
+                          { id: "en", label: "僅原文" },
+                        ] as const
+                      ).map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setDisplayMode(item.id)}
+                          className={`rounded-md px-2.5 py-1 transition ${
+                            displayMode === item.id
+                              ? "bg-teal-500/20 font-medium text-teal-300"
+                              : "text-[#8c92aa] hover:text-[#e4e6f0]"
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-0.5 rounded-lg bg-[#161822] p-0.5 ring-1 ring-white/[0.07]">
+                      {(["sm", "md", "lg"] as const).map((size) => (
+                        <button
+                          key={size}
+                          type="button"
+                          onClick={() => setFontScale(size)}
+                          className={`rounded-md px-2 py-1 uppercase transition ${
+                            fontScale === size
+                              ? "bg-white/[0.12] font-medium text-white"
+                              : "text-[#8c92aa] hover:text-[#e4e6f0]"
+                          }`}
+                        >
+                          {size}
+                        </button>
+                      ))}
+                    </div>
+
+                    <label className="flex items-center gap-2 text-[#8c92aa]">
+                      <span>底色</span>
+                      <input
+                        type="range"
+                        min={0.2}
+                        max={0.95}
+                        step={0.05}
+                        value={bgOpacity}
+                        onChange={(e) => setBgOpacity(Number(e.target.value))}
+                        className="h-1.5 w-16 accent-teal-400"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setResetSignal((n) => n + 1)}
+                      className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5 text-[#c8cce0] transition hover:bg-white/[0.08]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      重設位置
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cues.length === 0}
+                      onClick={handleDownloadSrt}
+                      className="flex items-center gap-1.5 rounded-lg border border-teal-400/30 bg-teal-500/15 px-3 py-1.5 font-medium text-teal-300 transition hover:bg-teal-500/25 disabled:opacity-40"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      儲存 SRT
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setResetSignal((n) => n + 1)}
-                  className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-zinc-300 transition hover:bg-white/10"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  重設位置
-                </button>
-                <button
-                  type="button"
-                  disabled={cues.length === 0}
-                  onClick={handleDownloadSrt}
-                  className="flex items-center gap-1.5 rounded-lg border border-teal-400/30 bg-teal-500/15 px-3 py-1.5 font-medium text-teal-300 transition hover:bg-teal-500/25 disabled:opacity-40"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  儲存 SRT
-                </button>
-              </div>
-            </div>
+              {/* Right: Interactive Bilingual Transcript */}
+              <TranscriptSidebar
+                cues={cues}
+                activeCueId={activeCue?.id ?? null}
+                displayMode={displayMode}
+                isProcessing={isProcessing}
+                progressText={progressText}
+                progressPercent={progressPercent}
+                canRetranslate={Boolean(currentJobId && health?.online)}
+                retranslatingCueId={retranslatingCueId}
+                glossaryCount={glossaryCount}
+                onSelectCue={handleSelectCue}
+                onUpdateCue={handleUpdateCue}
+                onRetranslateCue={handleRetranslateCue}
+                onOpenGlossary={() => setGlossaryOpen(true)}
+              />
+            </section>
           </div>
-
-          {/* Right: Interactive Bilingual Transcript */}
-          <TranscriptSidebar
-            cues={cues}
-            activeCueId={activeCue?.id ?? null}
-            displayMode={displayMode}
-            isProcessing={isProcessing}
-            progressText={progressText}
-            progressPercent={progressPercent}
-            onSelectCue={handleSelectCue}
-          />
-        </section>
-      </main>
+        </main>
+      </div>
 
       <HistoryDrawer
         open={historyOpen}
@@ -1398,6 +2058,16 @@ export default function App() {
         open={manualOpen}
         onClose={() => setManualOpen(false)}
         onOpenExternal={desktop?.openExternal}
+      />
+
+      <GlossaryModal
+        open={glossaryOpen}
+        apiBaseUrl={API_BASE_URL}
+        onClose={() => setGlossaryOpen(false)}
+        onSaved={(entries) => {
+          setGlossaryCount(entries.length);
+          setProgressText(`已儲存詞彙表（共 ${entries.length} 筆術語）`);
+        }}
       />
     </div>
   );

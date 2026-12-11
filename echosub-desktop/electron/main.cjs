@@ -289,13 +289,25 @@ function resolveAppIcon() {
 }
 
 async function createMainWindow() {
+  const isMac = process.platform === "darwin";
+
   mainWindow = new BrowserWindow({
-    width: 1400,
+    width: 1440,
     height: 900,
     minWidth: 960,
     minHeight: 640,
-    backgroundColor: "#09090b",
+    backgroundColor: "#181a24",
     autoHideMenuBar: true,
+    titleBarStyle: isMac ? "hiddenInset" : "hidden",
+    ...(isMac
+      ? {}
+      : {
+          titleBarOverlay: {
+            color: "#181a24",
+            symbolColor: "#c8cce0",
+            height: 40,
+          },
+        }),
     icon: resolveAppIcon(),
     title: "EchoSub — 本地雙語字幕劇院",
     webPreferences: {

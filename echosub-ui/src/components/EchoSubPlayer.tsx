@@ -3,14 +3,20 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import ReactPlayer from "react-player";
 import { Maximize2, Minimize2 } from "lucide-react";
-import type {
-  SubtitleCue,
-  SubtitleDisplayMode,
-  SubtitleFontScale,
+import {
+  formatDisplayTime,
+  type SubtitleCue,
+  type SubtitleDisplayMode,
+  type SubtitleFontScale,
 } from "@/lib/subtitles";
 import DraggableSubtitlesOverlay from "./DraggableSubtitlesOverlay";
 
 const emptySubscribe = () => () => {};
+
+export interface AbLoopRange {
+  startMs: number;
+  endMs: number | null;
+}
 
 interface SeekRequest {
   seconds: number;
@@ -26,6 +32,9 @@ interface Props {
   bgOpacity: number;
   resetSignal: number;
   seekRequest: SeekRequest | null;
+  playbackRate?: number;
+  abLoop?: AbLoopRange | null;
+  togglePlaySignal?: number;
   onTimeUpdateMs: (ms: number) => void;
 }
 
@@ -38,6 +47,9 @@ export default function EchoSubPlayer({
   bgOpacity,
   resetSignal,
   seekRequest,
+  playbackRate = 1,
+  abLoop = null,
+  togglePlaySignal = 0,
   onTimeUpdateMs,
 }: Props) {
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -76,6 +88,29 @@ export default function EchoSubPlayer({
     mediaRef.current.currentTime = seekRequest.seconds;
   }, [seekRequest]);
 
+  useEffect(() => {
+    const el = mediaRef.current;
+    if (!el) return;
+    try {
+      el.playbackRate = playbackRate;
+    } catch {
+      // ignore unsupported media elements
+    }
+  }, [playbackRate, videoUrl]);
+
+  const lastToggleSignalRef = useRef(togglePlaySignal);
+  useEffect(() => {
+    if (togglePlaySignal === lastToggleSignalRef.current) return;
+    lastToggleSignalRef.current = togglePlaySignal;
+    const el = mediaRef.current;
+    if (!el) return;
+    if (el.paused) {
+      void el.play?.().catch(() => {});
+    } else {
+      el.pause?.();
+    }
+  }, [togglePlaySignal]);
+
   const toggleFullscreen = () => {
     if (document.fullscreenElement) {
       document.exitFullscreen?.();
@@ -85,7 +120,13 @@ export default function EchoSubPlayer({
   };
 
   const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
-    onTimeUpdateMs(e.currentTarget.currentTime * 1000);
+    const ms = e.currentTarget.currentTime * 1000;
+    if (abLoop && abLoop.endMs !== null && ms >= abLoop.endMs) {
+      e.currentTarget.currentTime = abLoop.startMs / 1000;
+      onTimeUpdateMs(abLoop.startMs);
+      return;
+    }
+    onTimeUpdateMs(ms);
   };
 
   return (
@@ -111,11 +152,29 @@ export default function EchoSubPlayer({
             ref={mediaRef}
             src={videoUrl}
             controls
+            playbackRate={playbackRate}
             width="100%"
             height="100%"
             onTimeUpdate={handleTimeUpdate}
           />
         ))}
+
+      {(playbackRate !== 1 || abLoop) && (
+        <div className="pointer-events-none absolute top-3 left-3 z-30 flex flex-wrap items-center gap-1.5">
+          {playbackRate !== 1 && (
+            <div className="rounded-lg border border-white/15 bg-zinc-950/80 px-2 py-1 font-mono text-[11px] font-medium text-amber-300 backdrop-blur-md">
+              {playbackRate}x
+            </div>
+          )}
+          {abLoop && (
+            <div className="rounded-lg border border-teal-400/40 bg-teal-950/80 px-2.5 py-1 font-mono text-[11px] font-medium text-teal-200 backdrop-blur-md">
+              {abLoop.endMs !== null
+                ? `A-B 循環 ${formatDisplayTime(abLoop.startMs)} → ${formatDisplayTime(abLoop.endMs)}`
+                : `A 點已設 ${formatDisplayTime(abLoop.startMs)}（按 B 設終點）`}
+            </div>
+          )}
+        </div>
+      )}
 
       {activeCue && (
         <DraggableSubtitlesOverlay

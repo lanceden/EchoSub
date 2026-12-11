@@ -30,6 +30,21 @@ def _should_convert_tw(target_lang: str) -> bool:
     return target_lang.lower() in {"zh-tw", "zh-hant", "zh_tw", "zh_hant"}
 
 
+def _match_glossary(
+    text: str, glossary: list[dict[str, str]] | None
+) -> list[tuple[str, str]]:
+    if not glossary or not text:
+        return []
+    text_lower = text.lower()
+    matched: list[tuple[str, str]] = []
+    for item in glossary:
+        src = str(item.get("source", "")).strip()
+        tgt = str(item.get("target", "")).strip()
+        if src and tgt and src.lower() in text_lower:
+            matched.append((src, tgt))
+    return matched
+
+
 def _build_subtitle_prompt(
     text: str,
     *,
@@ -37,23 +52,36 @@ def _build_subtitle_prompt(
     target_lang: str,
     prev_text: str | None = None,
     next_text: str | None = None,
+    glossary: list[dict[str, str]] | None = None,
+    instruction: str | None = None,
 ) -> str:
     src = _lang_label(source_lang)
     tgt = _lang_label(target_lang)
+
+    extra_blocks: list[str] = []
+    matched_terms = _match_glossary(text, glossary)
+    if matched_terms:
+        terms_lines = "\n".join(f"- {s} => {t}" for s, t in matched_terms)
+        extra_blocks.append(f"Glossary (use these exact translations):\n{terms_lines}")
+
+    if instruction and instruction.strip():
+        extra_blocks.append(f"Additional instruction: {instruction.strip()}")
 
     context_parts: list[str] = []
     if prev_text:
         context_parts.append(f"Previous line: {prev_text}")
     if next_text:
         context_parts.append(f"Next line: {next_text}")
-
     if context_parts:
-        context_block = "\n".join(context_parts)
+        extra_blocks.append("\n".join(context_parts))
+
+    if extra_blocks:
+        extra_text = "\n\n".join(extra_blocks)
         return (
             f"Translate the target subtitle line from {src} into natural {tgt}. "
-            "Use the surrounding lines only for context. "
+            "Use surrounding lines only for context and follow any glossary or instructions. "
             "Output ONLY the translation of the target line with no explanation or quotes.\n\n"
-            f"{context_block}\n"
+            f"{extra_text}\n\n"
             f"Target line: {text}"
         )
 
@@ -96,6 +124,8 @@ class TranslatorBackend(ABC):
         target_lang: str,
         prev_text: str | None = None,
         next_text: str | None = None,
+        glossary: list[dict[str, str]] | None = None,
+        instruction: str | None = None,
     ) -> str:
         ...
 
@@ -116,17 +146,23 @@ class TranslatorBackend(ABC):
         target_lang: str,
         prev_text: str | None = None,
         next_text: str | None = None,
+        glossary: list[dict[str, str]] | None = None,
+        instruction: str | None = None,
     ) -> str:
         if len(text) > self.settings.max_input_chars:
             return "[內容過長略過]"
         try:
-            result = await self.translate(
-                text,
-                source_lang=source_lang,
-                target_lang=target_lang,
-                prev_text=prev_text,
-                next_text=next_text,
-            )
+            kwargs: dict[str, Any] = {
+                "source_lang": source_lang,
+                "target_lang": target_lang,
+                "prev_text": prev_text,
+                "next_text": next_text,
+            }
+            if glossary:
+                kwargs["glossary"] = glossary
+            if instruction:
+                kwargs["instruction"] = instruction
+            result = await self.translate(text, **kwargs)
             return self.postprocess(result, target_lang)
         except Exception:
             logger.exception("翻譯失敗: %s", text[:80])
@@ -201,6 +237,8 @@ class LocalTransformersTranslator(TranslatorBackend):
         target_lang: str,
         prev_text: str | None = None,
         next_text: str | None = None,
+        glossary: list[dict[str, str]] | None = None,
+        instruction: str | None = None,
     ) -> str:
         import torch
 
@@ -223,16 +261,25 @@ class LocalTransformersTranslator(TranslatorBackend):
                 }
             ]
         elif self._is_hymt:
-            # HY-MT 是專用翻譯模型，必須使用官方純淨單句格式，不可混入 Previous/Next/Target 標籤
+            # HY-MT 是專用翻譯模型，必須使用官方純淨單句格式；有命中詞彙表時以官方詞彙格式附帶
             tgt_name = (
                 "Chinese"
                 if target_lang.lower().startswith("zh")
                 else _lang_label(target_lang)
             )
-            prompt = (
-                f"Translate the following segment into {tgt_name}, "
-                f"without additional explanation.\n\n{text}"
-            )
+            matched_terms = _match_glossary(text, glossary)
+            if matched_terms:
+                term_notes = "; ".join(f"{s} -> {t}" for s, t in matched_terms)
+                prompt = (
+                    f"Refer to the glossary ({term_notes}). "
+                    f"Translate the following segment into {tgt_name}, "
+                    f"without additional explanation.\n\n{text}"
+                )
+            else:
+                prompt = (
+                    f"Translate the following segment into {tgt_name}, "
+                    f"without additional explanation.\n\n{text}"
+                )
             messages = [{"role": "user", "content": prompt}]
         else:
             prompt = _build_subtitle_prompt(
@@ -241,6 +288,8 @@ class LocalTransformersTranslator(TranslatorBackend):
                 target_lang=target_lang,
                 prev_text=prev_text,
                 next_text=next_text,
+                glossary=glossary,
+                instruction=instruction,
             )
             messages = [{"role": "user", "content": prompt}]
 
@@ -279,6 +328,8 @@ class LocalTransformersTranslator(TranslatorBackend):
         target_lang: str,
         prev_text: str | None = None,
         next_text: str | None = None,
+        glossary: list[dict[str, str]] | None = None,
+        instruction: str | None = None,
     ) -> str:
         await self.load()
         async with self._lock:
@@ -289,6 +340,8 @@ class LocalTransformersTranslator(TranslatorBackend):
                 target_lang=target_lang,
                 prev_text=prev_text,
                 next_text=next_text,
+                glossary=glossary,
+                instruction=instruction,
             )
 
 
@@ -341,6 +394,8 @@ class OpenAICompatibleTranslator(TranslatorBackend):
         target_lang: str,
         prev_text: str | None = None,
         next_text: str | None = None,
+        glossary: list[dict[str, str]] | None = None,
+        instruction: str | None = None,
     ) -> str:
         if self._client is None:
             await self.load()
@@ -351,6 +406,8 @@ class OpenAICompatibleTranslator(TranslatorBackend):
             target_lang=target_lang,
             prev_text=prev_text,
             next_text=next_text,
+            glossary=glossary,
+            instruction=instruction,
         )
 
         response = await self._client.chat.completions.create(
@@ -422,6 +479,8 @@ class AnthropicTranslator(TranslatorBackend):
         target_lang: str,
         prev_text: str | None = None,
         next_text: str | None = None,
+        glossary: list[dict[str, str]] | None = None,
+        instruction: str | None = None,
     ) -> str:
         if self._client is None:
             await self.load()
@@ -432,6 +491,8 @@ class AnthropicTranslator(TranslatorBackend):
             target_lang=target_lang,
             prev_text=prev_text,
             next_text=next_text,
+            glossary=glossary,
+            instruction=instruction,
         )
 
         response = await self._client.post(
@@ -507,6 +568,8 @@ class GeminiTranslator(TranslatorBackend):
         target_lang: str,
         prev_text: str | None = None,
         next_text: str | None = None,
+        glossary: list[dict[str, str]] | None = None,
+        instruction: str | None = None,
     ) -> str:
         if self._client is None:
             await self.load()
@@ -517,6 +580,8 @@ class GeminiTranslator(TranslatorBackend):
             target_lang=target_lang,
             prev_text=prev_text,
             next_text=next_text,
+            glossary=glossary,
+            instruction=instruction,
         )
 
         response = await self._client.chat.completions.create(

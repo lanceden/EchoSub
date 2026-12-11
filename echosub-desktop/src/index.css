@@ -1,9 +1,18 @@
 @import "tailwindcss";
 
 @layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+
   body {
-    background-color: #09090b;
-    color: #f4f4f5;
+    background-color: #181a24;
+    color: #e4e6f0;
     color-scheme: dark;
     font-family:
       "Segoe UI",
@@ -12,11 +21,22 @@
       BlinkMacSystemFont,
       "Noto Sans TC",
       sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
 }
 
-/* Dark cinema scrollbar */
+/* Electron frameless titlebar drag regions */
+.app-drag {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Subtle AGY-style dark scrollbar */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-color: rgba(200, 204, 224, 0.16) transparent;
 }

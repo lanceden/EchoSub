@@ -33,6 +33,7 @@ class TranslationJob:
     total: int | None = None
     cues: list[dict] = field(default_factory=list)
     error: str | None = None
+    last_position_ms: int = 0
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     _cond: asyncio.Condition = field(default_factory=asyncio.Condition, repr=False)
@@ -60,6 +61,7 @@ class TranslationJob:
             "completed": len(self.cues),
             "can_resume": self.can_resume,
             "error": self.error,
+            "last_position_ms": self.last_position_ms,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -144,6 +146,7 @@ class JobManager:
         cache_dir: Path | None = None,
     ) -> None:
         self._jobs: dict[str, TranslationJob] = {}
+        self._glossary_mem: list[dict[str, str]] = []
         self._cache_dir = cache_dir
         resolved_db = db_path or (
             (cache_dir.parent / "echosub.db") if cache_dir else None
@@ -322,6 +325,77 @@ class JobManager:
         removed_db = self._db.delete_job(job_id) if self._db else False
         return removed_mem or removed_db
 
+    def update_playback_position(self, job_id: str, position_ms: int) -> bool:
+        pos = max(0, int(position_ms))
+        job = self._jobs.get(job_id)
+        if job is not None:
+            job.last_position_ms = pos
+        updated_db = (
+            self._db.update_playback_position(job_id, pos) if self._db else False
+        )
+        return (job is not None) or updated_db
+
+    def update_cue(
+        self,
+        job_id: str,
+        cue_index: int,
+        *,
+        zh: str | None = None,
+        en: str | None = None,
+    ) -> dict | None:
+        job = self._jobs.get(job_id)
+        if job is None:
+            return None
+
+        target_cue: dict | None = None
+        for cue in job.cues:
+            if int(cue.get("index", 0)) == cue_index:
+                if zh is not None:
+                    cue["zh"] = zh
+                if en is not None:
+                    cue["en"] = en
+                target_cue = dict(cue)
+                break
+
+        if target_cue is None:
+            return None
+
+        now = time.time()
+        job.updated_at = now
+        if self._db:
+            try:
+                self._db.update_cue(
+                    job_id,
+                    cue_index,
+                    zh=target_cue.get("zh"),
+                    en=target_cue.get("en"),
+                    updated_at=now,
+                )
+            except Exception:
+                logger.debug("更新單句字幕至 SQLite 失敗", exc_info=True)
+        return target_cue
+
+    def get_glossary(self) -> list[dict[str, str]]:
+        if self._db:
+            return self._db.list_glossary()
+        return list(self._glossary_mem)
+
+    def set_glossary(self, entries: list[dict[str, str]]) -> list[dict[str, str]]:
+        now = time.time()
+        if self._db:
+            return self._db.replace_glossary(entries, updated_at=now)
+        cleaned: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for item in entries:
+            src = str(item.get("source", "")).strip()
+            tgt = str(item.get("target", "")).strip()
+            if not src or not tgt or src.lower() in seen:
+                continue
+            seen.add(src.lower())
+            cleaned.append({"source": src, "target": tgt})
+        self._glossary_mem = cleaned
+        return list(self._glossary_mem)
+
     async def shutdown(self) -> None:
         tasks = [
             job._task
@@ -460,6 +534,7 @@ class JobManager:
                 total=data["total"],
                 cues=cues,
                 error=data["error"],
+                last_position_ms=int(data.get("last_position_ms", 0) or 0),
                 created_at=data["created_at"],
                 updated_at=data["updated_at"],
             )
@@ -490,6 +565,7 @@ class JobManager:
                 message=job.message,
                 total=job.total,
                 error=job.error,
+                last_position_ms=job.last_position_ms,
                 created_at=job.created_at,
                 updated_at=job.updated_at,
                 source_entries=job.source_entries,

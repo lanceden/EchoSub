@@ -12,6 +12,8 @@ import {
   X,
 } from "lucide-react";
 
+import { formatDisplayTime } from "@/lib/subtitles";
+
 export interface HistoryJobSummary {
   job_id: string;
   kind: "youtube" | "media" | "srt";
@@ -29,6 +31,7 @@ export interface HistoryJobSummary {
   total?: number | null;
   completed: number;
   can_resume?: boolean;
+  last_position_ms?: number;
   created_at: number;
   updated_at: number;
 }
@@ -209,6 +212,14 @@ export default function HistoryDrawer({
                         )}
                         <span>·</span>
                         <span>{formatDateTime(job.updated_at)}</span>
+                        {job.last_position_ms && job.last_position_ms > 2000 && (
+                          <>
+                            <span>·</span>
+                            <span className="font-mono text-teal-300/90">
+                              上次 {formatDisplayTime(job.last_position_ms)}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </button>
 

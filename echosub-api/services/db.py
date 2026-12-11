@@ -60,8 +60,15 @@ class JobDatabase:
                     message TEXT NOT NULL DEFAULT '',
                     total INTEGER,
                     error TEXT,
+                    last_position_ms INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS glossary (
+                    term TEXT PRIMARY KEY COLLATE NOCASE,
+                    translation TEXT NOT NULL,
+                    updated_at REAL NOT NULL DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS source_entries (
@@ -92,6 +99,15 @@ class JobDatabase:
                 CREATE INDEX IF NOT EXISTS idx_jobs_source_label ON jobs(source_label COLLATE NOCASE);
                 """
             )
+            # 向下相容舊版資料庫：補上 last_position_ms 欄位
+            cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(jobs)").fetchall()
+            }
+            if "last_position_ms" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE jobs ADD COLUMN last_position_ms INTEGER NOT NULL DEFAULT 0"
+                )
             self._conn.commit()
 
     def close(self) -> None:
@@ -118,9 +134,11 @@ class JobDatabase:
         error: str | None,
         created_at: float,
         updated_at: float,
+        last_position_ms: int | None = None,
         source_entries: list[dict[str, Any]] | None = None,
     ) -> None:
         file_name = _extract_file_name(kind, source_label, media_path)
+        pos_ms = max(0, int(last_position_ms)) if last_position_ms is not None else 0
         with self._lock:
             self._conn.execute(
                 """
@@ -128,8 +146,8 @@ class JobDatabase:
                     job_id, kind, source_label, file_name, video_url, media_path,
                     remote_stream_url, remote_headers, remote_is_hls,
                     source_lang, target_lang, status, stage, message, total, error,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    last_position_ms, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     kind = excluded.kind,
                     source_label = excluded.source_label,
@@ -146,6 +164,10 @@ class JobDatabase:
                     message = excluded.message,
                     total = excluded.total,
                     error = excluded.error,
+                    last_position_ms = CASE
+                        WHEN ? IS NOT NULL THEN excluded.last_position_ms
+                        ELSE jobs.last_position_ms
+                    END,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -165,8 +187,10 @@ class JobDatabase:
                     message,
                     total,
                     error,
+                    pos_ms,
                     created_at,
                     updated_at,
+                    last_position_ms,
                 ),
             )
             if source_entries is not None and len(source_entries) > 0:
@@ -315,6 +339,7 @@ class JobDatabase:
                         "message": row["message"],
                         "total": total,
                         "error": row["error"],
+                        "last_position_ms": int(row["last_position_ms"] or 0),
                         "created_at": row["created_at"],
                         "updated_at": row["updated_at"],
                         "source_entries": source_entries,
@@ -355,6 +380,7 @@ class JobDatabase:
                     j.message,
                     j.total,
                     j.error,
+                    j.last_position_ms,
                     j.created_at,
                     j.updated_at,
                     (SELECT COUNT(*) FROM cues c WHERE c.job_id = j.job_id) AS completed,
@@ -398,6 +424,7 @@ class JobDatabase:
                         "completed": completed,
                         "can_resume": can_resume,
                         "error": r["error"],
+                        "last_position_ms": int(r["last_position_ms"] or 0),
                         "created_at": r["created_at"],
                         "updated_at": r["updated_at"],
                     }
@@ -409,6 +436,98 @@ class JobDatabase:
             cur = self._conn.execute("DELETE FROM jobs WHERE job_id = ?", (job_id,))
             self._conn.commit()
             return cur.rowcount > 0
+
+    def update_playback_position(self, job_id: str, position_ms: int) -> bool:
+        pos = max(0, int(position_ms))
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE jobs SET last_position_ms = ? WHERE job_id = ?",
+                (pos, job_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def update_cue(
+        self,
+        job_id: str,
+        cue_index: int,
+        *,
+        zh: str | None = None,
+        en: str | None = None,
+        updated_at: float | None = None,
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT cue_index, start_ms, end_ms, start_ts, end_ts, zh, en
+                FROM cues
+                WHERE job_id = ? AND cue_index = ?
+                """,
+                (job_id, cue_index),
+            ).fetchone()
+            if row is None:
+                return None
+
+            new_zh = row["zh"] if zh is None else zh
+            new_en = row["en"] if en is None else en
+            self._conn.execute(
+                """
+                UPDATE cues
+                SET zh = ?, en = ?
+                WHERE job_id = ? AND cue_index = ?
+                """,
+                (new_zh, new_en, job_id, cue_index),
+            )
+            if updated_at is not None:
+                self._conn.execute(
+                    "UPDATE jobs SET updated_at = ? WHERE job_id = ?",
+                    (updated_at, job_id),
+                )
+            self._conn.commit()
+            return {
+                "index": row["cue_index"],
+                "start_ms": row["start_ms"],
+                "end_ms": row["end_ms"],
+                "start": row["start_ts"],
+                "end": row["end_ts"],
+                "zh": new_zh,
+                "en": new_en,
+            }
+
+    def list_glossary(self) -> list[dict[str, str]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT term, translation FROM glossary ORDER BY term COLLATE NOCASE ASC"
+            ).fetchall()
+            return [
+                {"source": r["term"], "target": r["translation"]} for r in rows
+            ]
+
+    def replace_glossary(
+        self, entries: list[dict[str, str]], *, updated_at: float = 0.0
+    ) -> list[dict[str, str]]:
+        cleaned: list[tuple[str, str, float]] = []
+        seen: set[str] = set()
+        for item in entries:
+            src = str(item.get("source", "")).strip()
+            tgt = str(item.get("target", "")).strip()
+            if not src or not tgt:
+                continue
+            key = src.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            cleaned.append((src, tgt, updated_at))
+
+        with self._lock:
+            self._conn.execute("DELETE FROM glossary")
+            if cleaned:
+                self._conn.executemany(
+                    "INSERT INTO glossary (term, translation, updated_at) VALUES (?, ?, ?)",
+                    cleaned,
+                )
+            self._conn.commit()
+        return self.list_glossary()
 
     def has_job(self, job_id: str) -> bool:
         with self._lock:

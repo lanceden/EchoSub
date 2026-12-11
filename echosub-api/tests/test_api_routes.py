@@ -16,6 +16,8 @@ class FakeTranslator(TranslatorBackend):
         super().__init__(Settings(opencc_config=""))
         self.status = "ready"
         self.calls: list[str] = []
+        self.last_glossary: list[dict[str, str]] | None = None
+        self.last_instruction: str | None = None
 
     @property
     def backend_name(self) -> str:
@@ -33,9 +35,14 @@ class FakeTranslator(TranslatorBackend):
         target_lang: str,
         prev_text: str | None = None,
         next_text: str | None = None,
+        glossary: list[dict[str, str]] | None = None,
+        instruction: str | None = None,
     ) -> str:
         self.calls.append(text)
-        return f"ZH:{text}"
+        self.last_glossary = glossary
+        self.last_instruction = instruction
+        suffix = f"[{instruction}]" if instruction else ""
+        return f"ZH:{text}{suffix}"
 
 
 def _build_test_app(tmp_path: Path) -> tuple[FastAPI, FakeTranslator, JobManager]:
@@ -172,3 +179,128 @@ def test_jobs_resume_and_delete_record_api(tmp_path: Path):
     finally:
         if jobs._db:
             jobs._db.close()
+
+
+def test_position_cue_edit_retranslate_and_glossary(tmp_path: Path):
+    from services.translator import _build_subtitle_prompt
+
+    db_path = tmp_path / "api_test.db"
+    db = JobDatabase(db_path)
+    db.upsert_job(
+        job_id="edit-job-1",
+        kind="youtube",
+        source_label="https://youtu.be/demo1234567",
+        video_url="https://youtu.be/demo1234567",
+        media_path=None,
+        remote_stream_url=None,
+        remote_headers={},
+        remote_is_hls=False,
+        source_lang="en",
+        target_lang="zh-TW",
+        status="done",
+        stage="done",
+        message="完成",
+        total=2,
+        error=None,
+        created_at=100.0,
+        updated_at=101.0,
+    )
+    db.replace_cues(
+        "edit-job-1",
+        [
+            {
+                "index": 1,
+                "start_ms": 1000,
+                "end_ms": 3000,
+                "start": "00:00:01,000",
+                "end": "00:00:03,000",
+                "zh": "舊翻譯一",
+                "en": "Transformer architecture is fast.",
+            },
+            {
+                "index": 2,
+                "start_ms": 4000,
+                "end_ms": 6000,
+                "start": "00:00:04,000",
+                "end": "00:00:06,000",
+                "zh": "舊翻譯二",
+                "en": "Let's test attention.",
+            },
+        ],
+    )
+    db.close()
+
+    app, translator, jobs = _build_test_app(tmp_path)
+    try:
+        with TestClient(app) as client:
+            # 1) 詞彙表 CRUD
+            g_put = client.put(
+                "/glossary",
+                json={
+                    "entries": [
+                        {"source": "Transformer", "target": "Transformer 架構"},
+                        {"source": "attention", "target": "注意力機制"},
+                    ]
+                },
+            )
+            assert g_put.status_code == 200
+            assert len(g_put.json()["entries"]) == 2
+
+            g_get = client.get("/glossary")
+            assert g_get.status_code == 200
+            assert g_get.json()["entries"][0]["source"] in {"attention", "Transformer"}
+
+            # 驗證 prompt 只注入命中的術語
+            prompt = _build_subtitle_prompt(
+                "Transformer architecture is fast.",
+                source_lang="en",
+                target_lang="zh-TW",
+                glossary=g_get.json()["entries"],
+                instruction="更口語",
+            )
+            assert "Transformer => Transformer 架構" in prompt
+            assert "attention => 注意力機制" not in prompt
+            assert "更口語" in prompt
+
+            # 2) 記憶播放進度
+            pos_res = client.patch(
+                "/jobs/edit-job-1/position", json={"position_ms": 42500}
+            )
+            assert pos_res.status_code == 200
+            assert pos_res.json()["last_position_ms"] == 42500
+
+            snap = client.get("/jobs/edit-job-1")
+            assert snap.json()["last_position_ms"] == 42500
+
+            # 3) 手動編輯單句字幕
+            edit_res = client.patch(
+                "/jobs/edit-job-1/cues/1", json={"zh": "手動修訂後的中文"}
+            )
+            assert edit_res.status_code == 200
+            assert edit_res.json()["cue"]["zh"] == "手動修訂後的中文"
+
+            # 4) 單句重翻（帶入詞彙表與額外提示）
+            re_res = client.post(
+                "/jobs/edit-job-1/cues/1/retranslate",
+                json={"instruction": "更口語"},
+            )
+            assert re_res.status_code == 200
+            assert re_res.json()["cue"]["zh"] == "ZH:Transformer architecture is fast.[更口語]"
+            assert translator.last_instruction == "更口語"
+            assert translator.last_glossary is not None
+            assert len(translator.last_glossary) == 2
+    finally:
+        if jobs._db:
+            jobs._db.close()
+
+    # 重新從 SQLite 載入確認永久保存
+    reloaded = JobManager(db_path=db_path)
+    try:
+        reloaded_job = reloaded.get_job("edit-job-1")
+        assert reloaded_job is not None
+        assert reloaded_job.last_position_ms == 42500
+        assert reloaded_job.cues[0]["zh"] == "ZH:Transformer architecture is fast.[更口語]"
+        assert len(reloaded.get_glossary()) == 2
+    finally:
+        if reloaded._db:
+            reloaded._db.close()

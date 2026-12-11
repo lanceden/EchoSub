@@ -25,7 +25,7 @@ export default function RootLayout({
   return (
     <html lang="zh-Hant" className="dark">
       <body
-        className={`${geistSans.variable} ${geistMono.variable} min-h-screen bg-[#090a0f] text-zinc-100 antialiased`}
+        className={`${geistSans.variable} ${geistMono.variable} h-screen overflow-hidden bg-[#181a24] text-[#e4e6f0] antialiased`}
       >
         {children}
       </body>

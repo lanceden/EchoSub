@@ -45,6 +45,28 @@ class LocalMediaPathRequest(BaseModel):
     target_lang: str | None = None
 
 
+class PlaybackPositionRequest(BaseModel):
+    position_ms: int
+
+
+class UpdateCueRequest(BaseModel):
+    zh: str | None = None
+    en: str | None = None
+
+
+class RetranslateCueRequest(BaseModel):
+    instruction: str | None = None
+
+
+class GlossaryEntryModel(BaseModel):
+    source: str
+    target: str
+
+
+class GlossaryUpdateRequest(BaseModel):
+    entries: list[GlossaryEntryModel]
+
+
 def _get_translator(request: Request) -> TranslatorBackend:
     translator: TranslatorBackend | None = getattr(
         request.app.state, "translator", None
@@ -136,12 +158,14 @@ async def _run_translation_into_job(
     for i in range(start_index, total):
         entry = entries[i]
         prev_text, next_text = _neighbor_context(entries, i, context_window)
+        glossary = jobs.get_glossary()
         zh = await translator.safe_translate(
             entry.text,
             source_lang=source_lang,
             target_lang=target_lang,
             prev_text=prev_text,
             next_text=next_text,
+            glossary=glossary,
         )
         await job.add_cue(
             {
@@ -459,6 +483,105 @@ async def delete_job_record(request: Request, job_id: str):
     if not deleted:
         raise HTTPException(status_code=404, detail="找不到指定的紀錄")
     return {"job_id": job_id, "deleted": True}
+
+
+@router.patch("/jobs/{job_id}/position")
+async def update_job_position(
+    request: Request, job_id: str, body: PlaybackPositionRequest
+):
+    """儲存影片上次播放進度（毫秒）至 SQLite，供下次開啟自動續播。"""
+    jobs = _get_jobs(request)
+    updated = jobs.update_playback_position(job_id, body.position_ms)
+    if not updated:
+        raise HTTPException(status_code=404, detail="找不到指定的任務")
+    return {"job_id": job_id, "last_position_ms": max(0, int(body.position_ms))}
+
+
+@router.patch("/jobs/{job_id}/cues/{cue_index}")
+async def update_job_cue(
+    request: Request, job_id: str, cue_index: int, body: UpdateCueRequest
+):
+    """手動編輯單句雙語字幕並立即寫回 SQLite。"""
+    jobs = _get_jobs(request)
+    updated = jobs.update_cue(job_id, cue_index, zh=body.zh, en=body.en)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="找不到指定的字幕句子")
+    return {"job_id": job_id, "cue": updated}
+
+
+@router.post("/jobs/{job_id}/cues/{cue_index}/retranslate")
+async def retranslate_job_cue(
+    request: Request,
+    job_id: str,
+    cue_index: int,
+    body: RetranslateCueRequest | None = None,
+):
+    """使用目前翻譯引擎、上下文與詞彙表重新翻譯單句，並更新 SQLite。"""
+    settings = get_settings()
+    jobs = _get_jobs(request)
+    translator = _get_translator(request)
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="找不到指定的任務")
+
+    target_pos: int | None = None
+    for idx, c in enumerate(job.cues):
+        if int(c.get("index", 0)) == cue_index:
+            target_pos = idx
+            break
+    if target_pos is None:
+        raise HTTPException(status_code=404, detail="找不到指定的字幕句子")
+
+    cue = job.cues[target_pos]
+    source_text = str(cue.get("en") or "").strip()
+    if not source_text:
+        raise HTTPException(status_code=400, detail="此句缺少原文，無法重翻")
+
+    prev_text = (
+        str(job.cues[target_pos - 1].get("en") or "").strip() or None
+        if target_pos > 0 and settings.context_window > 0
+        else None
+    )
+    next_text = (
+        str(job.cues[target_pos + 1].get("en") or "").strip() or None
+        if target_pos + 1 < len(job.cues) and settings.context_window > 0
+        else None
+    )
+
+    if translator.status != "ready":
+        await translator.load()
+
+    zh = await translator.safe_translate(
+        source_text,
+        source_lang=job.source_lang or settings.source_lang,
+        target_lang=job.target_lang or settings.target_lang,
+        prev_text=prev_text,
+        next_text=next_text,
+        glossary=jobs.get_glossary(),
+        instruction=body.instruction if body else None,
+    )
+
+    updated = jobs.update_cue(job_id, cue_index, zh=zh)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="更新重翻結果失敗")
+    return {"job_id": job_id, "cue": updated}
+
+
+@router.get("/glossary")
+async def get_glossary(request: Request):
+    """取得自訂專有名詞詞彙表。"""
+    jobs = _get_jobs(request)
+    return {"entries": jobs.get_glossary()}
+
+
+@router.put("/glossary")
+async def update_glossary(request: Request, body: GlossaryUpdateRequest):
+    """更新自訂專有名詞詞彙表並保存至 SQLite。"""
+    jobs = _get_jobs(request)
+    saved = jobs.set_glossary(
+        [{"source": e.source, "target": e.target} for e in body.entries]
+    )
+    return {"entries": saved}
 
 
 @router.post("/youtube/translate_stream")

@@ -173,8 +173,8 @@ LOCAL_MODEL_ID=tencent/HY-MT1.5-1.8B
 | --- | --- | --- |
 | `GET` | `/health` | 檢查服務狀態與目前使用的翻譯／Whisper 模型 |
 | `GET` | `/settings` | 取得目前翻譯引擎設定（遮罩回傳 OpenAI / Claude / Gemini API Key 預覽） |
-| `POST` | `/settings` | 寫入 `.env` 並熱切換翻譯引擎（`local` / `openai` / `anthropic` / `gemini`）與 Whisper 設定 |
-| `GET` | `/jobs` | 列出 SQLite（`echosub-api/echosub.db`）中所有翻譯歷史紀錄（支援 `q` 搜尋與 `limit`） |
+| `POST` | `/settings` | 寫入使用者資料目錄 `.env`（Windows 預設 `%APPDATA%\EchoSub\.env`）並熱切換翻譯引擎與 Whisper 設定 |
+| `GET` | `/jobs` | 列出 SQLite（Windows 預設 `%APPDATA%\EchoSub\echosub.db`）中所有翻譯歷史紀錄（支援 `q` 搜尋與 `limit`） |
 | `GET` | `/jobs/latest` | 取得最新一筆任務摘要 |
 | `GET` | `/jobs/by_url` | 依影片網址查找既有任務（供前端／擴充套件重連） |
 | `GET` | `/jobs/{job_id}` | 取得單筆任務完整快照（含已翻譯的所有 `cues` 與 `can_resume` 狀態） |
@@ -190,7 +190,7 @@ LOCAL_MODEL_ID=tencent/HY-MT1.5-1.8B
 | `POST` | `/translate_srt_stream` | 上傳 `.srt` 或 `.vtt`，以 `text/plain` 逐段串流回傳雙語 SRT |
 | `POST` | `/translate_srt_test` | 只翻前 `max_seconds` 秒（預設 10 秒），方便快速測試模型 |
 
-翻譯 API 皆支援指定 `source_lang` 與 `target_lang`（預設 `en` → `zh-TW`，並透過 OpenCC 轉為台灣常用繁體詞彙）；翻譯結果與影片名稱／路徑會逐句永久保存於本機 SQLite（`echosub-api/echosub.db`）。
+翻譯 API 皆支援指定 `source_lang` 與 `target_lang`（預設 `en` → `zh-TW`，並透過 OpenCC 轉為台灣常用繁體詞彙）；翻譯結果、播放進度、詞彙表與設定皆永久保存於本機使用者資料目錄（Windows 預設 `%APPDATA%\EchoSub\` 內的 `echosub.db` 與 `.env`，升級版本不會覆蓋，詳見 [操作手冊](./docs/USER_GUIDE.md) 的備份說明）。
 
 ### 斷點續譯（Resume）機制
 

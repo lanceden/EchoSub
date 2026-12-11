@@ -2,11 +2,12 @@ import asyncio
 from contextlib import asynccontextmanager
 import logging
 from pathlib import Path
+import sqlite3
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from config import ENV_FILE, get_settings, is_configured
+from config import ENV_FILE, get_data_dir, get_settings, is_configured
 from routes.settings import router as settings_router
 from routes.translate import router as translate_router
 from services.jobs import JobManager
@@ -18,6 +19,25 @@ for _noisy in ("httpx", "httpx2", "httpcore"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
 
+def _migrate_legacy_db_if_needed(legacy_db: Path, target_db: Path) -> None:
+    """首次切換至使用者資料目錄時，安全將舊版 echosub-api/echosub.db 複製遷移過去。"""
+    if target_db.is_file() or not legacy_db.is_file():
+        return
+    try:
+        target_db.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(str(legacy_db)) as src, sqlite3.connect(
+            str(target_db)
+        ) as dst:
+            src.backup(dst)
+        logging.getLogger(__name__).info(
+            "已自動將舊版資料庫遷移至 %s", target_db
+        )
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "遷移舊版資料庫失敗（%s -> %s）", legacy_db, target_db, exc_info=True
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
@@ -26,10 +46,16 @@ async def lifespan(app: FastAPI):
 
     translator = create_translator(settings)
     base_dir = Path(__file__).resolve().parent
+    data_dir = get_data_dir()
+    db_path = data_dir / "echosub.db"
+    _migrate_legacy_db_if_needed(base_dir / "echosub.db", db_path)
+
     jobs = JobManager(
-        db_path=base_dir / "echosub.db",
-        cache_dir=base_dir / ".jobs_cache",
+        db_path=db_path,
+        cache_dir=data_dir / ".jobs_cache",
     )
+    if (base_dir / ".jobs_cache").is_dir() and jobs._db is not None:
+        jobs._db.migrate_from_json_dir(base_dir / ".jobs_cache")
     app.state.translator = translator
     app.state.transcriber = WhisperTranscriber(settings)
     app.state.jobs = jobs

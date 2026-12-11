@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactPlayer from "react-player";
-import { Maximize2, Minimize2 } from "lucide-react";
+import { Minimize2 } from "lucide-react";
 import {
   formatDisplayTime,
   type SubtitleCue,
@@ -31,6 +31,7 @@ interface Props {
   playbackRate?: number;
   abLoop?: AbLoopRange | null;
   togglePlaySignal?: number;
+  fullscreenSignal?: number;
   onTimeUpdateMs: (ms: number) => void;
 }
 
@@ -65,6 +66,7 @@ export default function EchoSubPlayer({
   playbackRate = 1,
   abLoop = null,
   togglePlaySignal = 0,
+  fullscreenSignal = 0,
   onTimeUpdateMs,
 }: Props) {
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -146,6 +148,17 @@ export default function EchoSubPlayer({
     }
   }, [togglePlaySignal]);
 
+  const lastFullscreenSignalRef = useRef(fullscreenSignal);
+  useEffect(() => {
+    if (fullscreenSignal === lastFullscreenSignalRef.current) return;
+    lastFullscreenSignalRef.current = fullscreenSignal;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.();
+    } else {
+      void containerRef.current?.requestFullscreen?.();
+    }
+  }, [fullscreenSignal]);
+
   const toggleFullscreen = () => {
     if (document.fullscreenElement) {
       void document.exitFullscreen?.();
@@ -188,7 +201,11 @@ export default function EchoSubPlayer({
   return (
     <div
       ref={containerRef}
-      className="group relative aspect-video w-full overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl shadow-black/60"
+      className={`group relative aspect-video w-full overflow-hidden bg-black shadow-2xl shadow-black/60 ${
+        isFullscreen
+          ? "h-full max-h-none rounded-none border-0"
+          : "max-h-[calc(100vh-260px)] min-h-[240px] rounded-2xl border border-white/10"
+      }`}
     >
       {isLocalMedia ? (
         <video
@@ -251,24 +268,17 @@ export default function EchoSubPlayer({
         />
       )}
 
-      <button
-        type="button"
-        title={isFullscreen ? "退出全螢幕" : "劇院全螢幕（保留自訂雙語字幕）"}
-        onClick={toggleFullscreen}
-        className="absolute top-3 right-3 z-30 flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-950/75 px-2.5 py-1.5 text-xs font-medium text-zinc-100 opacity-85 backdrop-blur-md transition hover:border-teal-400/50 hover:bg-zinc-900 hover:opacity-100"
-      >
-        {isFullscreen ? (
-          <>
-            <Minimize2 className="h-3.5 w-3.5" />
-            退出全螢幕
-          </>
-        ) : (
-          <>
-            <Maximize2 className="h-3.5 w-3.5" />
-            全螢幕
-          </>
-        )}
-      </button>
+      {isFullscreen && (
+        <button
+          type="button"
+          title="退出全螢幕 (Esc / F)"
+          onClick={toggleFullscreen}
+          className="absolute top-3 right-3 z-30 flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-950/75 px-2.5 py-1.5 text-xs font-medium text-zinc-100 opacity-0 backdrop-blur-md transition group-hover:opacity-100 hover:border-teal-400/50 hover:bg-zinc-900"
+        >
+          <Minimize2 className="h-3.5 w-3.5" />
+          退出全螢幕
+        </button>
+      )}
     </div>
   );
 }

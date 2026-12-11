@@ -11,6 +11,7 @@ import {
   Languages,
   Link2,
   Loader2,
+  Maximize2,
   PanelLeft,
   Play,
   RefreshCw,
@@ -161,6 +162,7 @@ export default function App() {
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [abLoop, setAbLoop] = useState<AbLoopRange | null>(null);
   const [togglePlaySignal, setTogglePlaySignal] = useState(0);
+  const [fullscreenSignal, setFullscreenSignal] = useState(0);
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [glossaryCount, setGlossaryCount] = useState(0);
   const [retranslatingCueId, setRetranslatingCueId] = useState<number | null>(
@@ -276,6 +278,8 @@ export default function App() {
           });
           if (event.kind === "youtube" && event.video_url) {
             setSourceTab("youtube");
+            setSelectedMediaPath(null);
+            setSelectedMediaName(null);
             setInputUrl(event.video_url);
             setActiveUrl(event.video_url);
             setIsLocalMedia(false);
@@ -685,6 +689,7 @@ export default function App() {
 
     setSiblingSrtOffer(null);
     setSelectedMediaPath(null);
+    setSelectedMediaName(null);
     setIsLocalMedia(false);
     setActiveUrl(url);
 
@@ -813,6 +818,7 @@ export default function App() {
     setResumableJob(null);
     setSiblingSrtOffer(null);
     setSelectedMediaPath(null);
+    setSelectedMediaName(null);
     setIsProcessing(false);
     setIsLocalMedia(false);
     setSourceTab("youtube");
@@ -857,6 +863,9 @@ export default function App() {
     if (job.media_path) {
       setSelectedMediaPath(job.media_path);
       setSelectedMediaName(job.file_name);
+    } else {
+      setSelectedMediaPath(null);
+      setSelectedMediaName(null);
     }
     await attachToJobStream(job.job_id, job.file_name);
   };
@@ -1072,6 +1081,9 @@ export default function App() {
       } else if (key === "k" || key === "K") {
         e.preventDefault();
         setTogglePlaySignal((n) => n + 1);
+      } else if (key === "f" || key === "F") {
+        e.preventDefault();
+        setFullscreenSignal((n) => n + 1);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -1292,11 +1304,6 @@ export default function App() {
         } ${isWinOverlay ? "pr-[142px]" : ""}`}
       >
         <div className="app-no-drag flex min-w-0 items-center gap-1.5">
-          <img
-            src="/icon.png"
-            alt="EchoSub"
-            className="h-5 w-5 shrink-0 rounded-md ring-1 ring-white/10"
-          />
           <button
             type="button"
             onClick={toggleSidebar}
@@ -1315,14 +1322,27 @@ export default function App() {
             <span className="font-semibold tracking-tight text-[#e4e6f0]">
               EchoSub
             </span>
-            {selectedMediaName && (
-              <>
-                <span className="text-[#565b70]">/</span>
-                <span className="max-w-[260px] truncate text-[#969bb0]">
-                  {selectedMediaName}
-                </span>
-              </>
-            )}
+            {(() => {
+              const label = isLocalMedia
+                ? selectedMediaName
+                : activeUrl === DEMO_VIDEO_URL && !currentJobId
+                  ? "互動範例（Demo）"
+                  : activeUrl
+                    ? activeUrl.replace(/^https?:\/\/(www\.)?/, "")
+                    : selectedSrtFile?.name ?? null;
+              if (!label) return null;
+              return (
+                <>
+                  <span className="text-[#565b70]">/</span>
+                  <span
+                    className="max-w-[320px] truncate text-[#969bb0]"
+                    title={label}
+                  >
+                    {label}
+                  </span>
+                </>
+              );
+            })()}
           </div>
         </div>
 
@@ -1375,18 +1395,25 @@ export default function App() {
         >
           <div className="flex h-full w-60 flex-col px-2.5 pb-3 pt-1">
             {/* Brand Summary */}
-            <div className="mb-3 px-2 pt-1">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold tracking-tight text-white">
-                  EchoSub
-                </span>
-                <span className="rounded bg-teal-500/15 px-1.5 py-0.5 text-[10px] font-medium text-teal-300 ring-1 ring-teal-400/25">
-                  Desktop
-                </span>
+            <div className="mb-3 flex items-center gap-3 px-2 pt-1">
+              <img
+                src="/icon.png"
+                alt="EchoSub"
+                className="h-10 w-10 shrink-0 rounded-xl shadow-md shadow-teal-500/15 ring-1 ring-white/15"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-semibold tracking-tight text-white">
+                    EchoSub
+                  </span>
+                  <span className="rounded bg-teal-500/15 px-1.5 py-0.5 text-[10px] font-medium text-teal-300 ring-1 ring-teal-400/25">
+                    Desktop
+                  </span>
+                </div>
+                <p className="mt-0.5 truncate text-[11px] leading-relaxed text-[#82879e]">
+                  本機即時生成雙語字幕劇院
+                </p>
               </div>
-              <p className="mt-1 text-[11px] leading-relaxed text-[#82879e]">
-                本機即時生成雙語字幕劇院
-              </p>
             </div>
 
             {/* Primary Action Pill (AGY style) */}
@@ -1733,7 +1760,7 @@ export default function App() {
                         void handlePickLocalMedia(true);
                       }
                     }}
-                    className="flex aspect-video w-full cursor-pointer flex-col items-center justify-center space-y-4 rounded-xl border border-dashed border-white/15 bg-[#161822]/85 p-8 text-center transition hover:border-teal-400/45 hover:bg-[#1a1d2a]"
+                    className="flex aspect-video max-h-[calc(100vh-260px)] min-h-[240px] w-full cursor-pointer flex-col items-center justify-center space-y-4 rounded-xl border border-dashed border-white/15 bg-[#161822]/85 p-8 text-center transition hover:border-teal-400/45 hover:bg-[#1a1d2a]"
                   >
                     <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-teal-500/15 ring-1 ring-teal-400/30">
                       <Film className="h-6 w-6 text-teal-400" />
@@ -1777,6 +1804,7 @@ export default function App() {
                     playbackRate={playbackRate}
                     abLoop={abLoop}
                     togglePlaySignal={togglePlaySignal}
+                    fullscreenSignal={fullscreenSignal}
                     onTimeUpdateMs={handleTimeUpdateMs}
                   />
                 )}
@@ -1925,6 +1953,10 @@ export default function App() {
                       <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">K</kbd>{" "}
                       播放／暫停
                     </span>
+                    <span>
+                      <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">F</kbd>{" "}
+                      劇院全螢幕
+                    </span>
                   </div>
                 )}
 
@@ -1986,6 +2018,15 @@ export default function App() {
                   </div>
 
                   <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFullscreenSignal((n) => n + 1)}
+                      title="劇院全螢幕（保留自訂雙語字幕，快捷鍵：F）"
+                      className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5 text-[#c8cce0] transition hover:border-teal-400/40 hover:bg-white/[0.08] hover:text-white"
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" />
+                      全螢幕
+                    </button>
                     <button
                       type="button"
                       onClick={() => setResetSignal((n) => n + 1)}

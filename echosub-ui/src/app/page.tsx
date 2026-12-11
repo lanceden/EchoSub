@@ -18,6 +18,7 @@ import {
   Languages,
   Link2,
   Loader2,
+  Maximize2,
   PanelLeft,
   Play,
   Repeat,
@@ -165,6 +166,7 @@ export default function Page() {
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [abLoop, setAbLoop] = useState<AbLoopRange | null>(null);
   const [togglePlaySignal, setTogglePlaySignal] = useState(0);
+  const [fullscreenSignal, setFullscreenSignal] = useState(0);
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [glossaryCount, setGlossaryCount] = useState(0);
   const [retranslatingCueId, setRetranslatingCueId] = useState<number | null>(
@@ -263,6 +265,7 @@ export default function Page() {
           });
           if (event.kind === "youtube" && event.video_url) {
             setSourceTab("youtube");
+            setSelectedMediaName(null);
             setInputUrl(event.video_url);
             setActiveUrl(event.video_url);
             setIsLocalMedia(false);
@@ -676,6 +679,7 @@ export default function Page() {
     setPlaybackRate(1);
     setResumableJob(null);
     setIsProcessing(false);
+    setSelectedMediaName(null);
     setIsLocalMedia(false);
     setSourceTab("youtube");
     setInputUrl(DEMO_VIDEO_URL);
@@ -887,6 +891,9 @@ export default function Page() {
       } else if (key === "k" || key === "K") {
         e.preventDefault();
         setTogglePlaySignal((n) => n + 1);
+      } else if (key === "f" || key === "F") {
+        e.preventDefault();
+        setFullscreenSignal((n) => n + 1);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -1025,12 +1032,6 @@ export default function Page() {
       {/* AGY-style Top Chrome Bar */}
       <header className="flex h-10 shrink-0 items-center justify-between gap-2 bg-[#181a24] px-3">
         <div className="flex min-w-0 items-center gap-1.5">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src="/icon.png"
-            alt="EchoSub"
-            className="h-5 w-5 shrink-0 rounded-md ring-1 ring-white/10"
-          />
           <button
             type="button"
             onClick={toggleSidebar}
@@ -1049,14 +1050,27 @@ export default function Page() {
             <span className="font-semibold tracking-tight text-[#e4e6f0]">
               EchoSub
             </span>
-            {selectedMediaName && (
-              <>
-                <span className="text-[#565b70]">/</span>
-                <span className="max-w-[260px] truncate text-[#969bb0]">
-                  {selectedMediaName}
-                </span>
-              </>
-            )}
+            {(() => {
+              const label = isLocalMedia
+                ? selectedMediaName
+                : activeUrl === DEMO_VIDEO_URL && !currentJobId
+                  ? "互動範例（Demo）"
+                  : activeUrl
+                    ? activeUrl.replace(/^https?:\/\/(www\.)?/, "")
+                    : selectedSrtFile?.name ?? null;
+              if (!label) return null;
+              return (
+                <>
+                  <span className="text-[#565b70]">/</span>
+                  <span
+                    className="max-w-[320px] truncate text-[#969bb0]"
+                    title={label}
+                  >
+                    {label}
+                  </span>
+                </>
+              );
+            })()}
           </div>
         </div>
 
@@ -1109,18 +1123,26 @@ export default function Page() {
         >
           <div className="flex h-full w-60 flex-col px-2.5 pb-3 pt-1">
             {/* Brand Summary */}
-            <div className="mb-3 px-2 pt-1">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold tracking-tight text-white">
-                  EchoSub
-                </span>
-                <span className="rounded bg-white/[0.08] px-1.5 py-0.5 text-[10px] font-medium text-[#969bb0]">
-                  Local AI Cinema
-                </span>
+            <div className="mb-3 flex items-center gap-3 px-2 pt-1">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/icon.png"
+                alt="EchoSub"
+                className="h-10 w-10 shrink-0 rounded-xl shadow-md shadow-teal-500/15 ring-1 ring-white/15"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-semibold tracking-tight text-white">
+                    EchoSub
+                  </span>
+                  <span className="rounded bg-white/[0.08] px-1.5 py-0.5 text-[10px] font-medium text-[#969bb0]">
+                    Local AI Cinema
+                  </span>
+                </div>
+                <p className="mt-0.5 truncate text-[11px] leading-relaxed text-[#82879e]">
+                  即時生成中英雙語互動字幕
+                </p>
               </div>
-              <p className="mt-1 text-[11px] leading-relaxed text-[#82879e]">
-                即時生成中英雙語互動字幕
-              </p>
             </div>
 
             {/* Primary Action Pill */}
@@ -1381,6 +1403,7 @@ export default function Page() {
                   playbackRate={playbackRate}
                   abLoop={abLoop}
                   togglePlaySignal={togglePlaySignal}
+                  fullscreenSignal={fullscreenSignal}
                   onTimeUpdateMs={handleTimeUpdateMs}
                 />
 
@@ -1528,6 +1551,10 @@ export default function Page() {
                       <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">K</kbd>{" "}
                       播放／暫停
                     </span>
+                    <span>
+                      <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-teal-300">F</kbd>{" "}
+                      劇院全螢幕
+                    </span>
                   </div>
                 )}
 
@@ -1592,6 +1619,15 @@ export default function Page() {
                   </div>
 
                   <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFullscreenSignal((n) => n + 1)}
+                      title="劇院全螢幕（保留自訂雙語字幕，快捷鍵：F）"
+                      className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5 text-[#c8cce0] transition hover:border-teal-400/40 hover:bg-white/[0.08] hover:text-white"
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" />
+                      全螢幕
+                    </button>
                     <button
                       type="button"
                       onClick={() => setResetSignal((n) => n + 1)}

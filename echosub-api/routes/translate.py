@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 import httpx
 from pydantic import BaseModel
 
-from config import get_settings
+from config import get_data_dir, get_settings
 from services.jobs import JobManager, TranslationJob
 from services.srt import (
     SubtitleEntry,
@@ -776,7 +776,7 @@ async def media_transcribe_stream(
 
     filename = file.filename or "media.mp4"
     suffix = Path(filename).suffix or ".mp4"
-    cache_dir = Path(__file__).resolve().parent.parent / ".jobs_cache"
+    cache_dir = get_data_dir() / ".jobs_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     # 先以串流分塊寫入暫存檔，避免 1GB+ 影片一次讀進 RAM

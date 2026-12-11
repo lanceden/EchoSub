@@ -1,10 +1,46 @@
 from functools import lru_cache
+import os
 from pathlib import Path
+import shutil
+import sys
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-ENV_FILE = Path(__file__).resolve().parent / ".env"
+LEGACY_ENV_FILE = Path(__file__).resolve().parent / ".env"
+
+
+def get_data_dir() -> Path:
+    """回傳跨版本持久保存 SQLite、.env 與快取的使用者資料目錄（Windows 預設為 %APPDATA%\\EchoSub）。"""
+    override = os.environ.get("ECHOSUB_DATA_DIR", "").strip()
+    if override:
+        data_dir = Path(override).expanduser()
+    elif sys.platform == "win32":
+        appdata = os.environ.get("APPDATA", "").strip()
+        base = Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")
+        data_dir = base / "EchoSub"
+    elif sys.platform == "darwin":
+        data_dir = Path.home() / "Library" / "Application Support" / "EchoSub"
+    else:
+        xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+        base = Path(xdg) if xdg else (Path.home() / ".local" / "share")
+        data_dir = base / "echosub"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return data_dir
+
+
+def resolve_env_file() -> Path:
+    """回傳使用者資料目錄內的 .env，若尚未存在且舊目錄有 .env 則自動單次複製遷移。"""
+    target = get_data_dir() / ".env"
+    if not target.is_file() and LEGACY_ENV_FILE.is_file():
+        try:
+            shutil.copy2(LEGACY_ENV_FILE, target)
+        except OSError:
+            return LEGACY_ENV_FILE
+    return target
+
+
+ENV_FILE = resolve_env_file()
 
 
 class Settings(BaseSettings):

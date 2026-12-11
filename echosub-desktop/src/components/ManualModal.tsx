@@ -155,11 +155,11 @@ export default function ManualModal({
                   翻譯引擎與 API 設定
                 </h3>
                 <p>
-                  點擊頂部「<strong>設定</strong>」按鈕可隨時熱切換翻譯引擎並保存至{" "}
+                  點擊「<strong>設定</strong>」按鈕可隨時熱切換翻譯引擎並保存至本機使用者資料目錄的{" "}
                   <code className="rounded bg-white/10 px-1.5 py-0.5 text-zinc-100">
-                    echosub-api/.env
+                    %APPDATA%\EchoSub\.env
                   </code>
-                  ，免重啟後端立即生效：
+                  （macOS／Linux 為對應的應用程式資料目錄），免重啟後端立即生效：
                 </p>
                 <div className="space-y-3">
                   <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-1">
@@ -231,10 +231,13 @@ export default function ManualModal({
                     <strong className="text-white">顯示與外觀</strong>：工具列可切換「中英雙語 / 僅中文 / 僅原文」、字體大小（SM / MD / LG）與底色透明度。
                   </li>
                   <li>
-                    <strong className="text-white">劇院全螢幕</strong>：點擊播放器右上角「全螢幕」按鈕可在全螢幕時保留自訂雙語字幕。
+                    <strong className="text-white">劇院全螢幕</strong>：點擊下方工具列「全螢幕」按鈕（或按快捷鍵 <code className="text-teal-300">F</code>）可在全螢幕時保留自訂雙語字幕。
                   </li>
                   <li>
-                    <strong className="text-white">雙語逐字稿側欄</strong>：可即時搜尋中英文關鍵字、開啟「跟隨」自動捲動，點擊任一句即可跳轉至該時間點。
+                    <strong className="text-white">逐句控制與 A-B 循環</strong>：支援上下句（<code className="text-teal-300">←</code>/<code className="text-teal-300">→</code>）、重播本句（<code className="text-teal-300">R</code>）、循環本句（<code className="text-teal-300">L</code>）、A-B 循環（<code className="text-teal-300">A</code>/<code className="text-teal-300">B</code>/<code className="text-teal-300">C</code>）與倍速切換，並自動記憶播放進度。
+                  </li>
+                  <li>
+                    <strong className="text-white">雙語逐字稿、單句編輯與詞彙表</strong>：可搜尋關鍵字、雙擊任一句手動編修譯文、一鍵 AI 重翻單句，並透過右上角「詞彙表」管理專有名詞對照。
                   </li>
                   <li>
                     <strong className="text-white">匯出 SRT</strong>：點擊「匯出 SRT」可下載標準雙語 `.srt` 檔（桌面版可原生另存於影片同目錄）。
@@ -250,15 +253,37 @@ export default function ManualModal({
                 </h3>
                 <ul className="list-disc space-y-2.5 pl-5">
                   <li>
-                    <strong className="text-white">逐句自動存檔</strong>：所有翻譯結果都會即時保存於本機 SQLite（`echosub-api/echosub.db`）。
+                    <strong className="text-white">逐句自動存檔</strong>：所有翻譯結果、播放進度與專有名詞詞彙表都會即時保存於本機 SQLite 資料庫。
                   </li>
                   <li>
                     <strong className="text-white">斷點續譯</strong>：長片翻譯中途可按「停止任務」，之後按「繼續翻譯」或重新提交相同影片，系統會從上次完成的句數接著翻，不重跑 Whisper 也不重翻已完成句子。
                   </li>
                   <li>
-                    <strong className="text-white">歷史紀錄抽屜（桌面版）</strong>：可搜尋過往任務、一鍵載入影片與雙語字幕，或移除舊紀錄（不會刪除本機原始影片）。
+                    <strong className="text-white">歷史紀錄抽屜（桌面版）</strong>：可搜尋過往任務、查看上次播放進度、一鍵載入影片與雙語字幕，或移除舊紀錄（不會刪除本機原始影片）。
                   </li>
                 </ul>
+
+                <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-2">
+                  <h4 className="font-semibold text-white">資料存放位置與自行備份</h4>
+                  <p className="text-zinc-300">
+                    為避免升級或覆蓋安裝時遺失資料，設定與資料庫獨立存放於系統使用者資料目錄（Windows 預設為{" "}
+                    <code className="rounded bg-white/10 px-1.5 py-0.5 text-teal-300">
+                      %APPDATA%\EchoSub\
+                    </code>
+                    ，亦可用 <code className="text-teal-300">ECHOSUB_DATA_DIR</code> 自訂）：
+                  </p>
+                  <ul className="list-disc space-y-1 pl-5 text-zinc-300">
+                    <li>
+                      <code className="text-teal-300">.env</code>：翻譯引擎設定與各平台 API Key（請妥善保管勿外洩）。
+                    </li>
+                    <li>
+                      <code className="text-teal-300">echosub.db</code>：SQLite 資料庫，包含歷史翻譯字幕、播放進度與專有名詞詞彙表。
+                    </li>
+                  </ul>
+                  <p className="text-[11px] text-zinc-400">
+                    如需換機或手動備份，建議先關閉 EchoSub 後直接複製上述兩個檔案即可；從舊版升級時會自動單次遷移舊目錄資料。
+                  </p>
+                </div>
               </>
             )}
 

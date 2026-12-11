@@ -48,6 +48,9 @@
       "build/icon.png",
       "package.json"
     ],
+    "asarUnpack": [
+      "build/icon.*"
+    ],
     "extraResources": [
       {
         "from": "../echosub-api",
@@ -71,8 +74,7 @@
       "icon": "build/icon.ico",
       "target": [
         "dir"
-      ],
-      "signAndEditExecutable": false
+      ]
     }
   }
 }

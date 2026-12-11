@@ -278,9 +278,15 @@ function startStaticRendererServer(distDir) {
 }
 
 function resolveAppIcon() {
-  const candidates = [
+  const rawCandidates = [
     path.resolve(__dirname, "..", "build", "icon.ico"),
     path.resolve(__dirname, "..", "build", "icon.png"),
+  ];
+  const candidates = [
+    ...rawCandidates.map((file) =>
+      file.replace(/app\.asar(?!\.unpacked)/, "app.asar.unpacked"),
+    ),
+    ...rawCandidates,
   ];
   for (const file of candidates) {
     if (fs.existsSync(file)) return file;
@@ -448,6 +454,10 @@ function registerIpcHandlers() {
       await shell.openExternal(url);
     }
   });
+}
+
+if (process.platform === "win32") {
+  app.setAppUserModelId("com.echosub.desktop");
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();

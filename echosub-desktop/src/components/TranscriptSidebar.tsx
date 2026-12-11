@@ -147,7 +147,7 @@ export default function TranscriptSidebar({
   return (
     <div className="relative h-[460px] lg:h-full">
       <aside className="flex h-full flex-col overflow-hidden rounded-xl border border-white/[0.06] bg-[#242736]/75 lg:absolute lg:inset-0">
-        <div className="space-y-2.5 border-b border-white/[0.06] p-3.5">
+        <div className="shrink-0 space-y-2.5 border-b border-white/[0.06] p-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-medium text-zinc-100">
               <Subtitles className="h-4 w-4 text-teal-400" />
@@ -210,39 +210,11 @@ export default function TranscriptSidebar({
               </button>
             )}
           </div>
-
-          {(isProcessing || progressText) && (
-            <div className="space-y-1.5 rounded-lg bg-[#161822]/85 px-2.5 py-2 text-xs">
-              <div className="flex items-start justify-between gap-2 text-zinc-300">
-                <span className="flex min-w-0 flex-1 items-start gap-1.5">
-                  {isProcessing && (
-                    <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-teal-400" />
-                  )}
-                  <span className="break-words leading-relaxed">
-                    {progressText}
-                  </span>
-                </span>
-                {progressPercent !== null && (
-                  <span className="mt-0.5 shrink-0 font-mono text-[11px] text-teal-300">
-                    {progressPercent}%
-                  </span>
-                )}
-              </div>
-              {progressPercent !== null && (
-                <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
-                  <div
-                    className="h-full rounded-full bg-teal-400 transition-all duration-300"
-                    style={{ width: `${progressPercent}%` }}
-                  />
-                </div>
-              )}
-            </div>
-          )}
         </div>
 
         <div
           ref={listContainerRef}
-          className="flex-1 space-y-1 overflow-y-auto p-2 select-text"
+          className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2 select-text"
         >
           {filteredCues.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center px-6 text-center text-xs text-zinc-500 space-y-1.5">
@@ -473,6 +445,36 @@ export default function TranscriptSidebar({
             })
           )}
         </div>
+
+        {(isProcessing || progressText) && (
+          <div className="shrink-0 border-t border-white/[0.06] px-3.5 py-2.5">
+            <div className="space-y-1.5 rounded-lg bg-[#161822]/85 px-2.5 py-2 text-xs">
+              <div className="flex items-start justify-between gap-2 text-zinc-300">
+                <span className="flex min-w-0 flex-1 items-start gap-1.5">
+                  {isProcessing && (
+                    <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-teal-400" />
+                  )}
+                  <span className="break-words leading-relaxed">
+                    {progressText}
+                  </span>
+                </span>
+                {progressPercent !== null && (
+                  <span className="mt-0.5 shrink-0 font-mono text-[11px] text-teal-300">
+                    {progressPercent}%
+                  </span>
+                )}
+              </div>
+              {progressPercent !== null && (
+                <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full rounded-full bg-teal-400 transition-all duration-300"
+                    style={{ width: `${progressPercent}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </aside>
     </div>
   );

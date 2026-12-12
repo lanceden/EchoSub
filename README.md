@@ -14,18 +14,21 @@
 - **貼上 YouTube 網址就直接跑**：後端自動抓字幕、把零碎片段合併成完整句子再逐句串流翻譯；如果影片根本沒字幕，會自動退回本地 **Whisper（`faster-whisper`）** 辨識語音。
 - **本地影片／音檔也能用**：支援 `.mp4`、`.mkv`、`.webm`、`.mov`、`.mp3`、`.wav` 等格式，桌面版直連磁碟零上傳，後端用 Whisper 轉錄並即時串流雙語字幕，檔案完全不上傳到雲端。
 - **互動式雙語逐字稿側欄**：邊看邊同步高亮目前這一句，點任何一句直接跳轉時間軸，也能直接搜尋中文或英文關鍵字。
-- **播放器自己調到順眼**：字幕框可自由拖拉位置，支援切換「中英雙語／僅中文／僅原文」、字體大小、底色透明度，也能一鍵匯出標準 `.srt` 檔。
+- **播放器自己調到順眼**：字幕框可自由拖拉位置，支援切換「中英雙語／僅中文／僅原文」、字體大小、底色透明度，也能一鍵匯出標準 `.srt` 或保留「中上英下」排版的 `.ass` 特效字幕。
+- **AI 章節大綱與 Markdown 筆記**：用現有設定的模型（OpenAI / Claude / Gemini / Ollama 等）為影片整理可點擊時間軸的章節大綱與重點筆記，支援長片分段摘要（Map-Reduce）與匯出 `.md`。
+- **批次佇列（播放清單與多檔排程）**：貼上 YouTube 播放清單網址或一次加入多部本地影音檔，背景依序轉錄翻譯並支援斷點續譯；單支即時觀看維持「互動任務優先」。
 - **翻譯模型隨你換（介面一鍵設定）**：預設用免申請權限的本地輕量模型 `tencent/HY-MT1.5-1.8B`，也可在介面「**設定**」視窗直接輸入 **OpenAI API**、**Anthropic Claude API**、本機 **Ollama** 或 **Google Gemini** 金鑰，熱切換免重啟後端。
 
 ## 專案結構
 
 ```text
 EchoSub/
-├── echosub-api/        # FastAPI 後端（YouTube / yt-dlp 字幕與串流、Whisper 辨識、上下文雙語翻譯、SQLite 歷史紀錄）
+├── echosub-api/        # FastAPI 後端（YouTube / yt-dlp 字幕與串流、Whisper 辨識、雙語翻譯、批次佇列、AI 筆記、SQLite）
+├── packages/echosub-shared/ # 共用字幕／ASS／Markdown 轉換與前端 UI 元件（@echosub/shared）
 ├── echosub-desktop/    # Electron + Vite 桌面版（點兩下啟動、自動管理後端、本地大檔零上傳、歷史紀錄抽屜）
 ├── echosub-ui/         # Next.js 16 網頁版播放器與互動式逐字稿介面
 ├── echosub-extension/  # Chrome / Edge 擴充套件（免建置，直接疊雙語字幕在原網站影片上）
-└── docs/               # 介面預覽圖與操作手冊（USER_GUIDE.md）
+└── docs/               # 介面預覽圖、設計規格（docs/superpowers/specs/）與操作手冊（USER_GUIDE.md）
 ```
 
 ## 快速開始

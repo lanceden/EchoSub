@@ -17,7 +17,7 @@ uvicorn main:app --reload --port 8000
 - `TRANSLATOR_BACKEND`：`local`（預設）或 `openai`
 - `LOCAL_MODEL_ID`：本地 Hugging Face 模型 ID，預設 `tencent/HY-MT1.5-1.8B`
 - `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`：`openai` 模式使用的端點與模型（支援 Ollama / LM Studio / OpenAI / Gemini）
-- `OPENAI_DISABLE_THINKING`：預設 `false`。設為 `true` 時，`openai` 模式的請求會附帶 `chat_template_kwargs.enable_thinking=false`，讓 Qwen3 等推理模型略過思考過程（適用 vLLM / oMLX / llama.cpp）
+- `OPENAI_DISABLE_THINKING`：預設 `false`。設為 `true` 時讓 Qwen3 等推理模型略過思考過程：Base URL 為 Ollama（埠 `11434` 或網址含 `ollama`）時送 `reasoning_effort: "none"`，其他端點（vLLM / oMLX / llama.cpp）送 `chat_template_kwargs.enable_thinking=false`。`OPENAI_MODEL` 名稱含 `hy-mt` 時會自動改用 HY-MT 官方單句提示格式
 - `WHISPER_MODEL_ID`：`faster-whisper` 模型名稱，預設 `large-v3-turbo`（首次用到才載入）
 - `WHISPER_UNLOAD_AFTER_USE`：轉錄完成後卸載模型以釋放 VRAM，預設 `true`；連續轉錄多個檔案想省去重新載入時間可設為 `false`
 - `SOURCE_LANG` / `TARGET_LANG`：預設來源與目標語言（預設 `en` → `zh-TW`）

@@ -544,7 +544,7 @@ function SettingsModalContent({
                     <span>
                       關閉模型思考（Qwen3 等推理模型可大幅加速翻譯）
                       <span className="block text-[11px] text-zinc-500">
-                        送出 enable_thinking=false；適用 vLLM / oMLX / llama.cpp 等端點，官方 OpenAI 等不支援的端點請保持關閉。
+                        Ollama 自動改送 reasoning_effort=none，vLLM / oMLX / llama.cpp 等端點送 enable_thinking=false；官方 OpenAI 等不支援的端點請保持關閉。
                       </span>
                     </span>
                   </label>

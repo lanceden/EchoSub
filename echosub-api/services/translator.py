@@ -77,6 +77,42 @@ def _match_glossary(
     return matched
 
 
+def _is_hymt_model(model_id: str) -> bool:
+    """HY-MT 系列（含 Ollama 社群版，如 ali6parmak/hy-mt1.5:1.8b）。"""
+    lowered = model_id.lower()
+    return "hy-mt" in lowered or "hymt" in lowered
+
+
+def _build_hymt_prompt(
+    text: str,
+    *,
+    target_lang: str,
+    glossary: list[dict[str, str]] | None = None,
+) -> str:
+    """HY-MT 是專用翻譯模型，必須使用官方純淨單句格式（不可附帶前後句與 system 指令，
+    否則會把上下文標籤一起翻出或翻錯句）；命中詞彙表時以官方詞彙格式附帶。"""
+    tgt_name = (
+        "Chinese" if target_lang.lower().startswith("zh") else _lang_label(target_lang)
+    )
+    matched_terms = _match_glossary(text, glossary)
+    prefix = ""
+    if matched_terms:
+        term_notes = "; ".join(f"{s} -> {t}" for s, t in matched_terms)
+        prefix = f"Refer to the glossary ({term_notes}). "
+    return (
+        f"{prefix}Translate the following segment into {tgt_name}, "
+        f"without additional explanation.\n\n{text}"
+    )
+
+
+def _is_ollama_url(base_url: str | None) -> bool:
+    """Ollama 預設埠 11434，或網址中含 ollama 字樣。"""
+    if not base_url:
+        return False
+    lowered = base_url.lower()
+    return ":11434" in lowered or "ollama" in lowered
+
+
 def _build_subtitle_prompt(
     text: str,
     *,
@@ -260,7 +296,7 @@ class LocalTransformersTranslator(TranslatorBackend):
         self._tokenizer_or_processor: Any = None
         model_lower = settings.local_model_id.lower()
         self._is_translategemma = "translategemma" in model_lower
-        self._is_hymt = "hy-mt" in model_lower
+        self._is_hymt = _is_hymt_model(model_lower)
         self._lock = asyncio.Lock()
         self._load_lock = asyncio.Lock()
         self._loaded = False
@@ -343,25 +379,7 @@ class LocalTransformersTranslator(TranslatorBackend):
                 }
             ]
         elif self._is_hymt:
-            # HY-MT 是專用翻譯模型，必須使用官方純淨單句格式；有命中詞彙表時以官方詞彙格式附帶
-            tgt_name = (
-                "Chinese"
-                if target_lang.lower().startswith("zh")
-                else _lang_label(target_lang)
-            )
-            matched_terms = _match_glossary(text, glossary)
-            if matched_terms:
-                term_notes = "; ".join(f"{s} -> {t}" for s, t in matched_terms)
-                prompt = (
-                    f"Refer to the glossary ({term_notes}). "
-                    f"Translate the following segment into {tgt_name}, "
-                    f"without additional explanation.\n\n{text}"
-                )
-            else:
-                prompt = (
-                    f"Translate the following segment into {tgt_name}, "
-                    f"without additional explanation.\n\n{text}"
-                )
+            prompt = _build_hymt_prompt(text, target_lang=target_lang, glossary=glossary)
             messages = [{"role": "user", "content": prompt}]
         else:
             prompt = _build_subtitle_prompt(
@@ -466,16 +484,23 @@ class OpenAICompatibleTranslator(TranslatorBackend):
     def __init__(self, settings: Settings) -> None:
         super().__init__(settings)
         self._client: Any = None
+        self._is_hymt = _is_hymt_model(settings.openai_model)
 
     @property
     def backend_name(self) -> str:
         return "openai"
 
     def _extra_request_kwargs(self) -> dict[str, Any]:
-        """依設定附加請求參數：關閉思考時送 chat_template_kwargs.enable_thinking=false。"""
-        if self.settings.openai_disable_thinking:
-            return {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
-        return {}
+        """依設定附加請求參數以關閉推理模型的思考過程。
+
+        - Ollama 會忽略 chat_template_kwargs，需改送 reasoning_effort="none"。
+        - vLLM / llama.cpp / LM Studio 等則吃 chat_template_kwargs.enable_thinking=false。
+        """
+        if not self.settings.openai_disable_thinking:
+            return {}
+        if _is_ollama_url(self.settings.openai_base_url):
+            return {"reasoning_effort": "none"}
+        return {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
 
     @property
     def model_name(self) -> str:
@@ -521,26 +546,38 @@ class OpenAICompatibleTranslator(TranslatorBackend):
         if self._client is None:
             await self.load()
 
-        prompt = _build_subtitle_prompt(
-            text,
-            source_lang=source_lang,
-            target_lang=target_lang,
-            prev_text=prev_text,
-            next_text=next_text,
-            glossary=glossary,
-            instruction=instruction,
-        )
-
-        response = await self._client.chat.completions.create(
-            model=self.settings.openai_model,
-            temperature=0.2,
-            messages=[
+        if self._is_hymt:
+            messages = [
+                {
+                    "role": "user",
+                    "content": _build_hymt_prompt(
+                        text, target_lang=target_lang, glossary=glossary
+                    ),
+                }
+            ]
+        else:
+            prompt = _build_subtitle_prompt(
+                text,
+                source_lang=source_lang,
+                target_lang=target_lang,
+                prev_text=prev_text,
+                next_text=next_text,
+                glossary=glossary,
+                instruction=instruction,
+            )
+            messages = [
                 {
                     "role": "system",
                     "content": "You are a concise, accurate subtitle translator.",
                 },
                 {"role": "user", "content": prompt},
-            ],            **self._extra_request_kwargs(),
+            ]
+
+        response = await self._client.chat.completions.create(
+            model=self.settings.openai_model,
+            temperature=0.2,
+            messages=messages,
+            **self._extra_request_kwargs(),
         )
         return response.choices[0].message.content or ""
 

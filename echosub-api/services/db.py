@@ -472,6 +472,33 @@ class JobDatabase:
             logger.info("已將 %d 筆已完成任務的逐句字幕封存為 JSON", archived)
         return archived
 
+    def compact_if_needed(
+        self, *, min_free_ratio: float = 0.2, min_free_pages: int = 256
+    ) -> bool:
+        """空閒頁面夠多時執行 VACUUM，把刪除逐句列後留下的空間還給系統。
+
+        刪除資料後 SQLite 只會重複利用空間、不會縮小檔案。門檻同時要求比例與頁數（預設 256 頁，
+        約 1 MB），避免小資料庫每次啟動都白做。應在尚未有任務寫入時（啟動階段）呼叫。回傳是否執行。
+        """
+        with self._lock:
+            page_count = int(self._conn.execute("PRAGMA page_count").fetchone()[0])
+            free_pages = int(self._conn.execute("PRAGMA freelist_count").fetchone()[0])
+            if page_count <= 0 or free_pages < min_free_pages:
+                return False
+            if free_pages / page_count < min_free_ratio:
+                return False
+            page_size = int(self._conn.execute("PRAGMA page_size").fetchone()[0])
+            started = time.monotonic()
+            self._conn.commit()  # VACUUM 不能在 transaction 內執行
+            self._conn.execute("VACUUM")
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            logger.info(
+                "已壓縮資料庫，釋放約 %.1f MB（%.1f 秒）",
+                free_pages * page_size / 1024 / 1024,
+                time.monotonic() - started,
+            )
+            return True
+
     # ---------------------------------------------------------------------------
 
     def upsert_cue(self, job_id: str, cue: dict[str, Any], updated_at: float) -> None:

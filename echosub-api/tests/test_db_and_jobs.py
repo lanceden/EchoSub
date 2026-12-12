@@ -459,3 +459,33 @@ def test_job_manager_archives_on_done_and_migrates_existing(tmp_path: Path):
 
     asyncio.run(scenario())
 
+
+def test_compact_if_needed_reclaims_space_after_archive(tmp_path: Path):
+    db_path = tmp_path / "compact.db"
+    db = JobDatabase(db_path)
+    try:
+        long_text = "x" * 400
+        db.upsert_job(
+            job_id="big", kind="srt", source_label="big.srt", video_url=None, media_path=None,
+            remote_stream_url=None, remote_headers={}, remote_is_hls=False, source_lang="en",
+            target_lang="zh-TW", status="done", stage="done", message="", total=3000,
+            error=None, created_at=1.0, updated_at=1.0,
+            source_entries=[
+                {"index": i, "start": "a", "end": "b", "text": f"{long_text}{i}"}
+                for i in range(1, 3001)
+            ],
+        )
+        # 空閒空間太少時不壓縮
+        assert db.compact_if_needed() is False
+
+        assert db.archive_job("big") is True
+        free_before = db._conn.execute("PRAGMA freelist_count").fetchone()[0]
+        assert free_before >= 256
+        assert db.compact_if_needed() is True
+        assert db._conn.execute("PRAGMA freelist_count").fetchone()[0] == 0
+        # 壓縮後內容完整
+        assert len(db.load_job_content("big")[0]) == 3000
+        # 已壓縮過，再呼叫不重做
+        assert db.compact_if_needed() is False
+    finally:
+        db.close()

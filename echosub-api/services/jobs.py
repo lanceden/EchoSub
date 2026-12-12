@@ -262,6 +262,11 @@ class JobManager:
                 self._db.archive_done_jobs()
             except Exception:
                 logger.exception("封存已完成任務失敗")
+            # 封存刪掉逐句列後檔案不會自動縮小；空閒空間夠多時在啟動階段（尚無任務寫入）壓縮一次
+            try:
+                self._db.compact_if_needed()
+            except Exception:
+                logger.warning("壓縮資料庫失敗", exc_info=True)
         self._load_persisted_jobs()
 
     def create_job(

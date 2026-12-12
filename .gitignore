@@ -18,6 +18,7 @@ eggs/
 lib/
 !echosub-ui/src/lib/
 !echosub-desktop/src/lib/
+!packages/echosub-shared/src/lib/
 echosub-desktop/release/
 echosub-desktop/electron/runtime.json
 echosub-api/echosub.db

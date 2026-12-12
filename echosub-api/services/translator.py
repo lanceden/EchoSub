@@ -30,6 +30,38 @@ def _should_convert_tw(target_lang: str) -> bool:
     return target_lang.lower() in {"zh-tw", "zh-hant", "zh_tw", "zh_hant"}
 
 
+# OpenCC s2twp 對「已經是台灣用字」的文字會重複轉換，轉完後的已知壞詞在此還原
+_OPENCC_ARTIFACTS: tuple[tuple[str, str], ...] = (
+    ("演演算法", "演算法"),
+    ("運演算法則", "運算法則"),
+    ("程式程式碼", "程式碼"),
+    ("程式式碼", "程式碼"),
+    ("程序式碼", "程式碼"),
+)
+# 繁體輸出中本來就正確、但 s2twp 會誤轉的詞（例如「文件」＝document，會被轉成「檔案」）
+_TW_PROTECTED_TERMS: tuple[str, ...] = ("文件",)
+
+
+def convert_to_tw(text: str, cc: Any, s2t: Any) -> str:
+    """簡轉繁（台灣用語）。已是繁體的輸出不會被 OpenCC 破壞原本正確的用詞。"""
+    if not text:
+        return text
+    has_simplified = s2t.convert(text) != text
+    protected: dict[str, str] = {}
+    if not has_simplified:
+        for i, term in enumerate(_TW_PROTECTED_TERMS):
+            if term in text:
+                mark = chr(0xE000 + i)
+                protected[mark] = term
+                text = text.replace(term, mark)
+    converted = cc.convert(text)
+    for mark, term in protected.items():
+        converted = converted.replace(mark, term)
+    for bad, good in _OPENCC_ARTIFACTS:
+        converted = converted.replace(bad, good)
+    return converted
+
+
 def _match_glossary(
     text: str, glossary: list[dict[str, str]] | None
 ) -> list[tuple[str, str]]:
@@ -117,6 +149,7 @@ class TranslatorBackend(ABC):
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._cc = OpenCC(settings.opencc_config) if settings.opencc_config else None
+        self._s2t = OpenCC("s2t")
         self.status: Literal["idle", "loading", "ready", "error"] = "idle"
         self.load_error: str | None = None
 
@@ -160,7 +193,7 @@ class TranslatorBackend(ABC):
         if "</think>" in cleaned:
             cleaned = cleaned.split("</think>", 1)[1].strip()
         if self._cc and _should_convert_tw(target_lang):
-            cleaned = self._cc.convert(cleaned)
+            cleaned = convert_to_tw(cleaned, self._cc, self._s2t)
         return cleaned
 
     def postprocess(self, text: str, target_lang: str) -> str:
@@ -191,6 +224,8 @@ class TranslatorBackend(ABC):
         glossary: list[dict[str, str]] | None = None,
         instruction: str | None = None,
     ) -> str:
+        if not text.strip():
+            return ""
         if len(text) > self.settings.max_input_chars:
             return "[內容過長略過]"
         try:
@@ -204,8 +239,13 @@ class TranslatorBackend(ABC):
                 kwargs["glossary"] = glossary
             if instruction:
                 kwargs["instruction"] = instruction
-            result = await self.translate(text, **kwargs)
-            return self.postprocess(result, target_lang)
+            for attempt in range(3):
+                result = await self.translate(text, **kwargs)
+                cleaned = self.postprocess(result, target_lang)
+                if cleaned.strip():
+                    return cleaned
+                logger.warning("模型回傳空白譯文（第 %d 次），重試: %s", attempt + 1, text[:80])
+            return f"[翻譯錯誤：模型回傳空白] {text}"
         except Exception as exc:
             logger.exception("翻譯失敗: %s", text[:80])
             return f"[翻譯錯誤：{describe_translate_error(exc)}] {text}"

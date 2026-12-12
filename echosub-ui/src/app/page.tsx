@@ -34,6 +34,7 @@ import {
 import EchoSubPlayer, { type AbLoopRange } from "@/components/EchoSubPlayer";
 import {
   buildAssFromCues,
+  buildDefaultSubtitleFilename,
   buildSrtFromCues,
   DEMO_SUBTITLES,
   DEMO_VIDEO_URL,
@@ -101,10 +102,11 @@ interface StoredSession {
 }
 
 interface StreamEvent {
-  type: "job" | "media" | "status" | "cue" | "done" | "cancelled" | "error";
+  type: "job" | "meta" | "media" | "status" | "cue" | "done" | "cancelled" | "error";
   job_id?: string;
   kind?: SourceTab;
   source_label?: string;
+  file_name?: string;
   video_url?: string | null;
   is_hls?: boolean;
   can_resume?: boolean;
@@ -188,6 +190,7 @@ export default function Page() {
   const [selectedMediaName, setSelectedMediaName] = useState<string | null>(
     null,
   );
+  const [videoTitle, setVideoTitle] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const sidebarOpen = useSyncExternalStore(
@@ -272,6 +275,11 @@ export default function Page() {
           if (event.kind === "youtube" && event.video_url) {
             setSourceTab("youtube");
             setSelectedMediaName(null);
+            setVideoTitle(
+              event.file_name && !/^https?:\/\//i.test(event.file_name)
+                ? event.file_name
+                : null,
+            );
             setInputUrl(event.video_url);
             setActiveUrl(event.video_url);
             setIsLocalMedia(false);
@@ -279,6 +287,16 @@ export default function Page() {
             setSourceTab("media");
             if (event.source_label) {
               setSelectedMediaName(event.source_label);
+              setVideoTitle(
+                event.file_name && !/^https?:\/\//i.test(event.file_name)
+                  ? event.file_name
+                  : event.source_label,
+              );
+            } else if (
+              event.file_name &&
+              !/^https?:\/\//i.test(event.file_name)
+            ) {
+              setVideoTitle(event.file_name);
             }
             if (!localObjectUrlRef.current && event.video_url) {
               const resolvedUrl = event.video_url.startsWith("http")
@@ -287,6 +305,14 @@ export default function Page() {
               setIsLocalMedia(!event.is_hls);
               setActiveUrl(resolvedUrl);
             }
+          }
+        } else if (event.type === "meta" && event.file_name) {
+          const targetJobId = event.job_id ?? currentJobIdRef.current;
+          if (
+            (!targetJobId || targetJobId === currentJobIdRef.current) &&
+            !/^https?:\/\//i.test(event.file_name)
+          ) {
+            setVideoTitle(event.file_name);
           }
         } else if (event.type === "media" && event.video_url) {
           const resolvedUrl = event.video_url.startsWith("http")
@@ -529,6 +555,8 @@ export default function Page() {
     if (!url) return;
 
     setIsLocalMedia(false);
+    setSelectedMediaName(null);
+    setVideoTitle(null);
     setActiveUrl(url);
 
     if (!autoTranslate) {
@@ -686,6 +714,7 @@ export default function Page() {
     setResumableJob(null);
     setIsProcessing(false);
     setSelectedMediaName(null);
+    setVideoTitle(null);
     setIsLocalMedia(false);
     setSourceTab("youtube");
     setInputUrl(DEMO_VIDEO_URL);
@@ -708,17 +737,31 @@ export default function Page() {
 
   const handleDownloadSrt = () => {
     if (cues.length === 0) return;
-    triggerBrowserDownload("echosub-bilingual.srt", buildSrtFromCues(cues));
+    const filename = buildDefaultSubtitleFilename(
+      videoTitle || selectedMediaName || selectedSrtFile?.name,
+      "srt",
+    );
+    triggerBrowserDownload(filename, buildSrtFromCues(cues));
   };
 
   const handleDownloadAss = () => {
     if (cues.length === 0) return;
+    const resolvedTitle =
+      videoTitle ||
+      selectedMediaName ||
+      selectedSrtFile?.name ||
+      activeUrl ||
+      "EchoSub Bilingual Subtitles";
     const ass = buildAssFromCues(cues, {
-      title: selectedMediaName || activeUrl || "EchoSub Bilingual Subtitles",
+      title: resolvedTitle,
       displayMode,
       fontScale,
     });
-    triggerBrowserDownload("echosub-bilingual.ass", ass);
+    const filename = buildDefaultSubtitleFilename(
+      videoTitle || selectedMediaName || selectedSrtFile?.name,
+      "ass",
+    );
+    triggerBrowserDownload(filename, ass);
   };
 
   const seekToMs = useCallback((ms: number) => {
@@ -1751,7 +1794,9 @@ export default function Page() {
         onClose={() => setSummaryOpen(false)}
         apiBaseUrl={API_BASE_URL}
         jobId={currentJobId}
-        jobTitle={selectedMediaName || activeUrl || "EchoSub 影片筆記"}
+        jobTitle={
+          videoTitle || selectedMediaName || activeUrl || "EchoSub 影片筆記"
+        }
         sourceUrl={sourceTab === "youtube" ? activeUrl : null}
         cues={cues}
         backendType={health?.backend}
@@ -1793,6 +1838,7 @@ export default function Page() {
         activeJobId={currentJobId}
         onSelectJob={(jobId, title) => {
           setSelectedMediaName(title);
+          setVideoTitle(title && !/^https?:\/\//i.test(title) ? title : null);
           void attachToJobStream(jobId, title);
         }}
         onEnqueueLocalFiles={() => {

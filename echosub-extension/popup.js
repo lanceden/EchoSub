@@ -2,6 +2,7 @@ const DEFAULT_API_BASE = "http://127.0.0.1:8000";
 
 let activeTabId = null;
 let activeTabUrl = "";
+let activeTabTitle = "";
 let currentCues = [];
 
 const healthPill = document.getElementById("health-pill");
@@ -68,6 +69,7 @@ async function init() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   activeTabId = tab?.id ?? null;
   activeTabUrl = tab?.url || "";
+  activeTabTitle = (tab?.title || "").replace(/\s*-\s*YouTube$/i, "").trim();
   pageUrlEl.textContent = activeTabUrl || "無法取得頁面網址";
 
   const stored = await chrome.storage.local.get({
@@ -149,7 +151,14 @@ downloadBtn.addEventListener("click", () => {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "echosub-bilingual.srt";
+  const sanitizedTitle = activeTabTitle
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[. ]+$/, "")
+    .slice(0, 180)
+    .trim();
+  a.download = `${sanitizedTitle || "echosub-bilingual"}.srt`;
   a.click();
   URL.revokeObjectURL(url);
 });

@@ -32,6 +32,7 @@ import HistoryDrawer, {
 } from "@/components/HistoryDrawer";
 import {
   buildAssFromCues,
+  buildDefaultSubtitleFilename,
   buildSrtFromCues,
   DEMO_SUBTITLES,
   DEMO_VIDEO_URL,
@@ -192,6 +193,7 @@ export default function App() {
   const [selectedMediaName, setSelectedMediaName] = useState<string | null>(
     null,
   );
+  const [videoTitle, setVideoTitle] = useState<string | null>(null);
   const [siblingSrtOffer, setSiblingSrtOffer] =
     useState<SiblingSrtInfo | null>(null);
   const [selectedSrtFile, setSelectedSrtFile] = useState<File | null>(null);
@@ -311,16 +313,32 @@ export default function App() {
             setSourceTab("youtube");
             setSelectedMediaPath(null);
             setSelectedMediaName(null);
+            setVideoTitle(
+              event.file_name && !/^https?:\/\//i.test(event.file_name)
+                ? event.file_name
+                : null,
+            );
             setInputUrl(event.video_url);
             setActiveUrl(event.video_url);
             setIsLocalMedia(false);
           } else if (event.kind === "media") {
             setSourceTab("media");
             if (event.source_label) {
-              setSelectedMediaName(getBaseName(event.source_label));
+              const name = getBaseName(event.source_label);
+              setSelectedMediaName(name);
+              setVideoTitle(
+                event.file_name && !/^https?:\/\//i.test(event.file_name)
+                  ? event.file_name
+                  : name,
+              );
               if (/[\\/]/.test(event.source_label)) {
                 setSelectedMediaPath(event.source_label);
               }
+            } else if (
+              event.file_name &&
+              !/^https?:\/\//i.test(event.file_name)
+            ) {
+              setVideoTitle(event.file_name);
             }
             if (event.video_url) {
               const resolvedUrl = event.video_url.startsWith("http")
@@ -333,6 +351,12 @@ export default function App() {
         } else if (event.type === "meta" && event.file_name) {
           const targetJobId = event.job_id ?? currentJobIdRef.current;
           const resolvedName = event.file_name;
+          if (
+            (!targetJobId || targetJobId === currentJobIdRef.current) &&
+            !/^https?:\/\//i.test(resolvedName)
+          ) {
+            setVideoTitle(resolvedName);
+          }
           if (targetJobId) {
             setHistoryJobs((prev) =>
               prev.map((item) =>
@@ -759,6 +783,7 @@ export default function App() {
     setSiblingSrtOffer(null);
     setSelectedMediaPath(null);
     setSelectedMediaName(null);
+    setVideoTitle(null);
     setIsLocalMedia(false);
     setActiveUrl(url);
 
@@ -888,6 +913,7 @@ export default function App() {
     setSiblingSrtOffer(null);
     setSelectedMediaPath(null);
     setSelectedMediaName(null);
+    setVideoTitle(null);
     setIsProcessing(false);
     setIsLocalMedia(false);
     setSourceTab("youtube");
@@ -912,9 +938,15 @@ export default function App() {
   const handleDownloadSrt = async () => {
     if (cues.length === 0) return;
     const srt = buildSrtFromCues(cues);
+    const fallbackName = buildDefaultSubtitleFilename(
+      videoTitle || selectedMediaName || selectedSrtFile?.name,
+      "srt",
+    );
 
     if (desktop?.saveSrtDialog) {
-      const defaultPath = buildDefaultExportPath(selectedMediaPath, "srt");
+      const defaultPath = selectedMediaPath
+        ? buildDefaultExportPath(selectedMediaPath, "srt")
+        : fallbackName;
       const res = await desktop.saveSrtDialog(defaultPath, srt);
       if (res.saved && res.filePath) {
         setProgressText(`已儲存字幕至：${res.filePath}`);
@@ -922,19 +954,31 @@ export default function App() {
       return;
     }
 
-    triggerBrowserDownload("echosub-bilingual.srt", srt);
+    triggerBrowserDownload(fallbackName, srt);
   };
 
   const handleDownloadAss = async () => {
     if (cues.length === 0) return;
+    const resolvedTitle =
+      videoTitle ||
+      selectedMediaName ||
+      selectedSrtFile?.name ||
+      activeUrl ||
+      "EchoSub Bilingual Subtitles";
     const ass = buildAssFromCues(cues, {
-      title: selectedMediaName || activeUrl || "EchoSub Bilingual Subtitles",
+      title: resolvedTitle,
       displayMode,
       fontScale,
     });
+    const fallbackName = buildDefaultSubtitleFilename(
+      videoTitle || selectedMediaName || selectedSrtFile?.name,
+      "ass",
+    );
 
     if (desktop?.saveFileDialog) {
-      const defaultPath = buildDefaultExportPath(selectedMediaPath, "ass");
+      const defaultPath = selectedMediaPath
+        ? buildDefaultExportPath(selectedMediaPath, "ass")
+        : fallbackName;
       const res = await desktop.saveFileDialog({
         title: "儲存雙語特效字幕（.ass）",
         defaultPath,
@@ -947,7 +991,7 @@ export default function App() {
       return;
     }
 
-    triggerBrowserDownload("echosub-bilingual.ass", ass);
+    triggerBrowserDownload(fallbackName, ass);
   };
 
   const handleOpenHistory = () => {
@@ -980,6 +1024,11 @@ export default function App() {
       setSelectedMediaPath(null);
       setSelectedMediaName(null);
     }
+    setVideoTitle(
+      job.file_name && !/^https?:\/\//i.test(job.file_name)
+        ? job.file_name
+        : null,
+    );
     await attachToJobStream(job.job_id, job.file_name);
   };
 
@@ -2275,7 +2324,9 @@ export default function App() {
         onClose={() => setSummaryOpen(false)}
         apiBaseUrl={API_BASE_URL}
         jobId={currentJobId}
-        jobTitle={selectedMediaName || activeUrl || "EchoSub 影片筆記"}
+        jobTitle={
+          videoTitle || selectedMediaName || activeUrl || "EchoSub 影片筆記"
+        }
         sourceUrl={isLocalMedia ? null : activeUrl}
         cues={cues}
         backendType={health?.backend}
@@ -2313,6 +2364,7 @@ export default function App() {
           setSiblingSrtOffer(null);
           setSelectedMediaPath(null);
           setSelectedMediaName(title);
+          setVideoTitle(title && !/^https?:\/\//i.test(title) ? title : null);
           void attachToJobStream(jobId, title);
         }}
         onEnqueueLocalFiles={

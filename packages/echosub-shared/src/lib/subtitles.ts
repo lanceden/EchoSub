@@ -64,6 +64,33 @@ export function buildSrtFromCues(cues: SubtitleCue[]): string {
     .join("\n\n");
 }
 
+const KNOWN_MEDIA_OR_SUBTITLE_EXT_RE =
+  /\.(mp4|webm|mkv|mov|m4v|avi|mp3|wav|m4a|flac|ogg|aac|srt|vtt|ass|ssa)$/i;
+
+/**
+ * 依據影片名稱或檔名產生安全的字幕預設檔名（保留原標題、移除不合法字元與已知副檔名）。
+ */
+export function buildDefaultSubtitleFilename(
+  nameOrTitle: string | null | undefined,
+  ext: string,
+): string {
+  const cleanExt = ext.replace(/^\.+/, "") || "srt";
+  const raw = (nameOrTitle ?? "").trim();
+  if (!raw || /^https?:\/\//i.test(raw)) {
+    return `echosub-bilingual.${cleanExt}`;
+  }
+  const baseName = raw.split(/[\\/]/).pop() ?? raw;
+  const withoutExt = baseName.replace(KNOWN_MEDIA_OR_SUBTITLE_EXT_RE, "");
+  const sanitized = withoutExt
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[. ]+$/, "")
+    .slice(0, 180)
+    .trim();
+  return `${sanitized || "echosub-bilingual"}.${cleanExt}`;
+}
+
 export interface AssExportOptions {
   title?: string;
   displayMode?: SubtitleDisplayMode;

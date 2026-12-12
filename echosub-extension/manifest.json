@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "EchoSub — 本地雙語字幕",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "搭配本機 echosub-api，直接在 YouTube、ok.ru、Bilibili 等網頁影片上即時疊加可拖曳雙語字幕。",
   "permissions": [
     "activeTab",

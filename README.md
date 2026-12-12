@@ -3,6 +3,8 @@
 **貼上 YouTube 連結或拖進本地影片，直接在本機生出可點擊、可搜尋的雙語字幕播放器。**
 
 > 完整使用說明請見 **[操作手冊（docs/USER_GUIDE.md）](./docs/USER_GUIDE.md)**（網頁版與桌面版皆可點頂部「操作手冊」直接開啟，擴充套件內亦有快速連結）。
+>
+> 不知道該選哪個翻譯模型？請看 **[翻譯模型實測比較（docs/MODEL_BENCHMARK.md）](./docs/MODEL_BENCHMARK.md)**：本機、Ollama 與自架伺服器的速度與譯文品質實測，以及低階顯卡的推薦模型。
 
 ![EchoSub 介面預覽](./docs/demo.png)
 
@@ -28,7 +30,7 @@ EchoSub/
 ├── echosub-desktop/    # Electron + Vite 桌面版（點兩下啟動、自動管理後端、本地大檔零上傳、歷史紀錄抽屜）
 ├── echosub-ui/         # Next.js 16 網頁版播放器與互動式逐字稿介面
 ├── echosub-extension/  # Chrome / Edge 擴充套件（免建置，直接疊雙語字幕在原網站影片上）
-└── docs/               # 介面預覽圖、設計規格（docs/superpowers/specs/）與操作手冊（USER_GUIDE.md）
+└── docs/               # 介面預覽圖、設計規格（docs/superpowers/specs/）、操作手冊（USER_GUIDE.md）與模型實測（MODEL_BENCHMARK.md）
 ```
 
 ## 快速開始
@@ -122,7 +124,7 @@ uvicorn main:app --reload --port 8000
 | 翻譯 `tencent/HY-MT1.5-1.8B`（`bfloat16`） | 約 3.6 GB | 約 4.0 GB（權重 + KV cache） | 首句延遲 **1.66 秒**（模型熱身後） | 平均 **1.21 秒／句**（約 **0.82 句／秒**，10 句技術英文串流實測） |
 | 語音 `faster-whisper large-v3-turbo`（`float16`） | 約 1.6 GB | 載入 **2.1 GB**、轉錄峰值 **2.3 GB**（延遲載入，平常不佔用） | 冷載入 **3.83 秒** | **19.1× 即時速度**（43 秒英文語音耗時 2.25 秒） |
 
-- 兩者同時常駐合計約 **6.3 GB VRAM**（建議 **8 GB 以上 VRAM** 獨顯）；若顯卡記憶體不足或僅有 CPU，建議改用下方 `TRANSLATOR_BACKEND=openai` 接本機 Ollama（量化版模型）或雲端 API。
+- 兩者同時常駐合計約 **6.3 GB VRAM**（建議 **8 GB 以上 VRAM** 獨顯）；若顯卡記憶體不足或僅有 CPU，建議改用下方 `TRANSLATOR_BACKEND=openai` 接本機 Ollama（量化版模型）或雲端 API。低階顯卡推薦 `ollama pull ali6parmak/hy-mt1.5:1.8b`（約 1.1 GB，與預設本地模型同一顆，熱機後每句約 0.1 秒），模型名稱含 `hy-mt` 時會自動套用 HY-MT 官方提示格式。各模型的速度與譯文品質比較見 [翻譯模型實測比較](./docs/MODEL_BENCHMARK.md)。
 
 #### 切換翻譯模型或改接 OpenAI / Claude / Gemini API
 

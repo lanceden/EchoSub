@@ -40,6 +40,7 @@ class SettingsUpdateRequest(BaseModel):
     source_lang: str | None = None
     target_lang: str | None = None
     preload_on_startup: bool | None = None
+    auto_summary: Literal["off", "queue", "all"] | None = None
     load_now: bool = False
 
 
@@ -78,6 +79,7 @@ def _serialize_settings(settings: Settings, env_file: Path) -> dict:
         "source_lang": settings.source_lang,
         "target_lang": settings.target_lang,
         "preload_on_startup": settings.preload_on_startup,
+        "auto_summary": settings.auto_summary,
     }
 
 
@@ -109,6 +111,11 @@ async def update_app_settings(request: Request, body: SettingsUpdateRequest):
         body.preload_on_startup
         if body.preload_on_startup is not None
         else current.preload_on_startup
+    )
+    auto_summary = (
+        body.auto_summary
+        if body.auto_summary is not None
+        else current.auto_summary
     )
 
     # 若未傳入新 API Key，保留既有設定值（避免編輯其他欄位時意外清空金鑰）
@@ -144,6 +151,7 @@ async def update_app_settings(request: Request, body: SettingsUpdateRequest):
         "WHISPER_DEVICE": whisper_device,
         "SOURCE_LANG": source_lang,
         "TARGET_LANG": target_lang,
+        "AUTO_SUMMARY": auto_summary,
     }
     write_env_file(env_file, updates)
 

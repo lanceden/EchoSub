@@ -35,6 +35,7 @@ export interface AppSettingsPayload {
   source_lang: string;
   target_lang: string;
   preload_on_startup: boolean;
+  auto_summary?: "off" | "queue" | "all";
 }
 
 export interface SavedHealthSnapshot {
@@ -157,6 +158,7 @@ function SettingsModalContent({
   const [sourceLang, setSourceLang] = useState("en");
   const [targetLang, setTargetLang] = useState("zh-TW");
   const [preloadOnStartup, setPreloadOnStartup] = useState(false);
+  const [autoSummary, setAutoSummary] = useState<"off" | "queue" | "all">("off");
   const [loadNow, setLoadNow] = useState(true);
 
   useEffect(() => {
@@ -189,6 +191,7 @@ function SettingsModalContent({
         setSourceLang(data.source_lang);
         setTargetLang(data.target_lang);
         setPreloadOnStartup(Boolean(data.preload_on_startup));
+        setAutoSummary(data.auto_summary ?? "off");
       })
       .catch((err) => {
         if (cancelled) return;
@@ -230,6 +233,7 @@ function SettingsModalContent({
           source_lang: sourceLang,
           target_lang: targetLang,
           preload_on_startup: preloadOnStartup,
+          auto_summary: autoSummary,
           load_now: backend === "local" ? loadNow : true,
         }),
       });
@@ -723,6 +727,27 @@ function SettingsModalContent({
 
                 <p className="sm:col-span-3 text-[11px] text-zinc-500">
                   Whisper 僅於影片沒有現成字幕或開啟本地影音檔時才會延遲下載與載入，平常不佔 VRAM。
+                </p>
+              </div>
+
+              {/* Auto Summary */}
+              <div className="space-y-1.5 rounded-xl border border-white/10 bg-zinc-900/40 p-4">
+                <label className="text-xs font-medium text-zinc-200">
+                  AI 章節筆記自動生成
+                </label>
+                <select
+                  value={autoSummary}
+                  onChange={(e) =>
+                    setAutoSummary(e.target.value as "off" | "queue" | "all")
+                  }
+                  className="w-full rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs text-white outline-none focus:border-teal-400/60"
+                >
+                  <option value="off">關閉（僅手動點擊生成，預設）</option>
+                  <option value="queue">僅批次佇列完成後自動生成</option>
+                  <option value="all">佇列與一般單片任務完成後皆自動生成</option>
+                </select>
+                <p className="text-[11px] text-zinc-500">
+                  僅在使用 OpenAI / Claude / Gemini / Ollama 等通用模型時觸發；本地翻譯模型不會自動生成。
                 </p>
               </div>
 

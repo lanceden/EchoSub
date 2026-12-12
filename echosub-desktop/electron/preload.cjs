@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld("echosubDesktop", {
   platform: process.platform,
   apiUrl: `http://127.0.0.1:${process.env.ECHOSUB_API_PORT || 8000}`,
   openMediaDialog: () => ipcRenderer.invoke("dialog:openMedia"),
+  openMediaMultipleDialog: () =>
+    ipcRenderer.invoke("dialog:openMediaMultiple"),
   openSrtDialog: () => ipcRenderer.invoke("dialog:openSrt"),
   saveSrtDialog: (defaultPath, content) =>
     ipcRenderer.invoke("dialog:saveSrt", { defaultPath, content }),

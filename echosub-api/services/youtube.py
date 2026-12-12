@@ -637,3 +637,47 @@ async def fetch_url_title(url: str, *, allow_ytdlp: bool = False) -> str | None:
             logger.debug("yt-dlp 取得標題失敗: %s", target, exc_info=True)
 
     return None
+
+
+def _extract_playlist_entries_sync(url: str) -> list[dict]:
+    import yt_dlp
+
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": False,
+        "skip_download": True,
+        "extract_flat": True,
+    }
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+
+    if not isinstance(info, dict):
+        return []
+
+    raw_entries = info.get("entries")
+    if not raw_entries:
+        video_url = info.get("webpage_url") or url
+        title = _clean_page_title(info.get("title"), video_url) or video_url
+        return [{"url": video_url, "title": title}]
+
+    results: list[dict] = []
+    for entry in raw_entries:
+        if not isinstance(entry, dict):
+            continue
+        entry_url = entry.get("url") or entry.get("webpage_url")
+        entry_id = entry.get("id")
+        if not entry_url and entry_id:
+            entry_url = f"https://www.youtube.com/watch?v={entry_id}"
+        elif entry_url and not str(entry_url).startswith(("http://", "https://")) and entry_id:
+            entry_url = f"https://www.youtube.com/watch?v={entry_id}"
+        if not entry_url:
+            continue
+        title = _clean_page_title(entry.get("title"), str(entry_url)) or str(entry_url)
+        results.append({"url": str(entry_url), "title": title})
+    return results
+
+
+async def extract_playlist_entries(url: str) -> list[dict]:
+    """展開 YouTube 播放清單或單支影片網址為 [{url, title}]。"""
+    return await asyncio.to_thread(_extract_playlist_entries_sync, url.strip())

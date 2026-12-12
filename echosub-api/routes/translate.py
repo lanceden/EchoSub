@@ -673,6 +673,260 @@ async def update_glossary(request: Request, body: GlossaryUpdateRequest):
     return {"entries": saved}
 
 
+async def _notify_if_waiting_for_queue_whisper(
+    jobs: JobManager, job: TranslationJob
+) -> None:
+    if job.origin != "interactive":
+        return
+    active_q = jobs.get_active_queue_job()
+    if active_q is not None and active_q.stage == "whisper":
+        await job.set_status(
+            f"背景佇列正在轉錄《{active_q.display_name}》，完成後立即開始...",
+            stage="whisper",
+        )
+
+
+def launch_url_job(
+    *,
+    jobs: JobManager,
+    translator: TranslatorBackend,
+    transcriber: WhisperTranscriber,
+    settings,
+    url: str,
+    source_lang: str | None = None,
+    target_lang: str | None = None,
+    fallback_whisper: bool = True,
+    force_whisper: bool = False,
+    origin: str = "interactive",
+    initial_title: str | None = None,
+) -> TranslationJob:
+    src = source_lang or settings.source_lang
+    tgt = target_lang or settings.target_lang
+    is_youtube = extract_youtube_id(url) is not None
+
+    async def runner(job: TranslationJob) -> None:
+        if (
+            initial_title
+            and initial_title.strip()
+            and not initial_title.strip().startswith(("http://", "https://"))
+        ):
+            await job.set_title(initial_title.strip())
+            jobs.update_job_title(job.job_id, initial_title.strip())
+
+        entries: list[SubtitleEntry] = []
+        detected_lang = src
+        loop = asyncio.get_running_loop()
+
+        def report_download(msg: str) -> None:
+            loop.call_soon_threadsafe(
+                asyncio.create_task,
+                job.set_status(msg, stage="downloading"),
+            )
+
+        async def _apply_resolved_title(raw_title: str | None) -> None:
+            cleaned = (raw_title or "").strip()
+            if (
+                cleaned
+                and cleaned != url.strip()
+                and not cleaned.startswith(("http://", "https://"))
+            ):
+                await job.set_title(cleaned)
+                jobs.update_job_title(job.job_id, cleaned)
+
+        title_task: asyncio.Task[None] | None = None
+        if is_youtube:
+            async def _fetch_and_apply_yt_title() -> None:
+                try:
+                    title = await fetch_url_title(url)
+                    await _apply_resolved_title(title)
+                except Exception:
+                    pass
+
+            title_task = asyncio.create_task(_fetch_and_apply_yt_title())
+
+            if not force_whisper:
+                await job.set_status("正在擷取 YouTube 字幕...", stage="fetching")
+                try:
+                    _, entries = await fetch_youtube_subtitles(
+                        url, preferred_lang=src
+                    )
+                except Exception as exc:
+                    if not fallback_whisper:
+                        raise RuntimeError(f"擷取字幕失敗：{exc}") from exc
+                    await job.set_status(
+                        "找不到可用 YouTube 字幕，改用本地 Whisper 語音辨識中...",
+                        stage="whisper",
+                    )
+
+            if not entries:
+                with tempfile.TemporaryDirectory(
+                    prefix="echosub_", ignore_cleanup_errors=True
+                ) as tmpdir:
+                    await job.set_status(
+                        "正在下載音訊供 Whisper 辨識...", stage="downloading"
+                    )
+                    audio_path = await download_youtube_audio(
+                        url, Path(tmpdir), on_progress=report_download
+                    )
+                    await job.set_status(
+                        f"正在使用 Whisper ({settings.whisper_model_id}) 轉錄語音...",
+                        stage="whisper",
+                    )
+                    await _notify_if_waiting_for_queue_whisper(jobs, job)
+                    detected_lang, entries = await transcriber.transcribe(
+                        audio_path, language=source_lang
+                    )
+        else:
+            await job.set_status("正在解析線上影片串流網址...", stage="fetching")
+            info = await extract_stream_info(url, preferred_lang=src)
+            resolved_title = info.get("title")
+            if (
+                resolved_title
+                and str(resolved_title).strip() != url.strip()
+                and not str(resolved_title).strip().startswith(("http://", "https://"))
+            ):
+                await _apply_resolved_title(str(resolved_title))
+            else:
+                async def _fetch_and_apply_generic_title() -> None:
+                    try:
+                        title = await fetch_url_title(url)
+                        await _apply_resolved_title(title)
+                    except Exception:
+                        pass
+
+                title_task = asyncio.create_task(_fetch_and_apply_generic_title())
+
+            stream_url = info.get("stream_url")
+            is_hls = bool(info.get("is_hls"))
+            headers = info.get("headers") or {}
+
+            if stream_url:
+                proxy_path = (
+                    f"/jobs/{job.job_id}/hls.m3u8"
+                    if is_hls
+                    else f"/jobs/{job.job_id}/media"
+                )
+                await job.set_media(
+                    None,
+                    proxy_path,
+                    remote_stream_url=stream_url,
+                    remote_headers=headers,
+                    is_hls=is_hls,
+                )
+
+            sub_url = info.get("subtitle_url")
+            if sub_url and not force_whisper:
+                try:
+                    async with httpx.AsyncClient(
+                        follow_redirects=True, timeout=20.0
+                    ) as client:
+                        sub_res = await client.get(sub_url, headers=headers)
+                        if sub_res.is_success:
+                            entries = parse_subtitles(sub_res.text)
+                except Exception:
+                    entries = []
+
+            if not entries:
+                with tempfile.TemporaryDirectory(
+                    prefix="echosub_", ignore_cleanup_errors=True
+                ) as tmpdir:
+                    await job.set_status(
+                        "影片已開播，背景只下載輕量音軌供 Whisper 辨識...",
+                        stage="downloading",
+                    )
+                    audio_path = await download_youtube_audio(
+                        url, Path(tmpdir), on_progress=report_download
+                    )
+                    await job.set_status(
+                        f"正在使用 Whisper ({settings.whisper_model_id}) 轉錄語音...",
+                        stage="whisper",
+                    )
+                    await _notify_if_waiting_for_queue_whisper(jobs, job)
+                    detected_lang, entries = await transcriber.transcribe(
+                        audio_path, language=source_lang
+                    )
+
+        if not entries:
+            raise RuntimeError("未能取得任何字幕內容")
+
+        try:
+            await _run_translation_into_job(
+                job,
+                entries,
+                translator,
+                jobs=jobs,
+                source_lang=detected_lang,
+                target_lang=tgt,
+                context_window=settings.context_window,
+            )
+        finally:
+            if title_task is not None and not title_task.done():
+                try:
+                    await asyncio.wait_for(title_task, timeout=2.0)
+                except Exception:
+                    title_task.cancel()
+
+    return jobs.create_job(
+        kind="youtube" if is_youtube else "media",
+        source_label=url,
+        video_url=url if is_youtube else None,
+        origin=origin,
+        runner=runner,
+    )
+
+
+def launch_media_path_job(
+    *,
+    jobs: JobManager,
+    translator: TranslatorBackend,
+    transcriber: WhisperTranscriber,
+    settings,
+    media_path: Path,
+    source_lang: str | None = None,
+    target_lang: str | None = None,
+    origin: str = "interactive",
+) -> TranslationJob:
+    tgt = target_lang or settings.target_lang
+    resolved_str = str(media_path)
+    filename = media_path.name
+
+    async def runner(job: TranslationJob) -> None:
+        job.media_path = resolved_str
+        job.video_url = f"/jobs/{job.job_id}/media"
+
+        await job.set_status(
+            f"正在使用 Whisper ({settings.whisper_model_id}) 辨識 {filename}...",
+            stage="whisper",
+        )
+        await _notify_if_waiting_for_queue_whisper(jobs, job)
+        detected_lang, entries = await transcriber.transcribe(
+            media_path, language=source_lang
+        )
+
+        if not entries:
+            raise RuntimeError("音檔中沒有辨識到語音內容")
+
+        await _run_translation_into_job(
+            job,
+            entries,
+            translator,
+            jobs=jobs,
+            source_lang=detected_lang,
+            target_lang=tgt,
+            context_window=settings.context_window,
+        )
+
+    job = jobs.create_job(
+        kind="media",
+        source_label=resolved_str,
+        origin=origin,
+        runner=runner,
+    )
+    job.media_path = resolved_str
+    job.video_url = f"/jobs/{job.job_id}/media"
+    return job
+
+
 @router.post("/youtube/translate_stream")
 @router.post("/url/translate_stream")
 async def youtube_translate_stream(
@@ -683,9 +937,6 @@ async def youtube_translate_stream(
     translator = _get_translator(request)
     transcriber = _get_transcriber(request)
     jobs = _get_jobs(request)
-    src = body.source_lang or settings.source_lang
-    tgt = body.target_lang or settings.target_lang
-    is_youtube = extract_youtube_id(body.url) is not None
 
     # 同一個網址若已有進行中／已完成／可續譯的任務，直接續接或重播，不重複下載音軌或重跑 Whisper
     existing = jobs.find_latest_by_source(body.url)
@@ -725,167 +976,17 @@ async def youtube_translate_stream(
                 media_type="application/x-ndjson; charset=utf-8",
             )
 
-    async def runner(job: TranslationJob) -> None:
-        entries: list[SubtitleEntry] = []
-        detected_lang = src
-        loop = asyncio.get_running_loop()
-
-        def report_download(msg: str) -> None:
-            loop.call_soon_threadsafe(
-                asyncio.create_task,
-                job.set_status(msg, stage="downloading"),
-            )
-
-        async def _apply_resolved_title(raw_title: str | None) -> None:
-            cleaned = (raw_title or "").strip()
-            if (
-                cleaned
-                and cleaned != body.url.strip()
-                and not cleaned.startswith(("http://", "https://"))
-            ):
-                await job.set_title(cleaned)
-                jobs.update_job_title(job.job_id, cleaned)
-
-        title_task: asyncio.Task[None] | None = None
-        if is_youtube:
-            async def _fetch_and_apply_yt_title() -> None:
-                try:
-                    title = await fetch_url_title(body.url)
-                    await _apply_resolved_title(title)
-                except Exception:
-                    pass
-
-            title_task = asyncio.create_task(_fetch_and_apply_yt_title())
-
-            if not body.force_whisper:
-                await job.set_status("正在擷取 YouTube 字幕...", stage="fetching")
-                try:
-                    _, entries = await fetch_youtube_subtitles(
-                        body.url, preferred_lang=src
-                    )
-                except Exception as exc:
-                    if not body.fallback_whisper:
-                        raise RuntimeError(f"擷取字幕失敗：{exc}") from exc
-                    await job.set_status(
-                        "找不到可用 YouTube 字幕，改用本地 Whisper 語音辨識中...",
-                        stage="whisper",
-                    )
-
-            if not entries:
-                with tempfile.TemporaryDirectory(
-                    prefix="echosub_", ignore_cleanup_errors=True
-                ) as tmpdir:
-                    await job.set_status(
-                        "正在下載音訊供 Whisper 辨識...", stage="downloading"
-                    )
-                    audio_path = await download_youtube_audio(
-                        body.url, Path(tmpdir), on_progress=report_download
-                    )
-                    await job.set_status(
-                        f"正在使用 Whisper ({settings.whisper_model_id}) 轉錄語音...",
-                        stage="whisper",
-                    )
-                    detected_lang, entries = await transcriber.transcribe(
-                        audio_path, language=body.source_lang
-                    )
-        else:
-            # 通用網站（ok.ru / Bilibili / Vimeo / X 等）：
-            # 1) 只解析串流直連網址（不下載整部影片），立即讓前端開播
-            await job.set_status("正在解析線上影片串流網址...", stage="fetching")
-            info = await extract_stream_info(body.url, preferred_lang=src)
-            resolved_title = info.get("title")
-            if (
-                resolved_title
-                and str(resolved_title).strip() != body.url.strip()
-                and not str(resolved_title).strip().startswith(("http://", "https://"))
-            ):
-                await _apply_resolved_title(str(resolved_title))
-            else:
-                async def _fetch_and_apply_generic_title() -> None:
-                    try:
-                        title = await fetch_url_title(body.url)
-                        await _apply_resolved_title(title)
-                    except Exception:
-                        pass
-
-                title_task = asyncio.create_task(_fetch_and_apply_generic_title())
-
-            stream_url = info.get("stream_url")
-            is_hls = bool(info.get("is_hls"))
-            headers = info.get("headers") or {}
-
-            if stream_url:
-                proxy_path = (
-                    f"/jobs/{job.job_id}/hls.m3u8"
-                    if is_hls
-                    else f"/jobs/{job.job_id}/media"
-                )
-                await job.set_media(
-                    None,
-                    proxy_path,
-                    remote_stream_url=stream_url,
-                    remote_headers=headers,
-                    is_hls=is_hls,
-                )
-
-            # 2) 若網站本身有現成字幕，直接抓文字，零音訊下載
-            sub_url = info.get("subtitle_url")
-            if sub_url and not body.force_whisper:
-                try:
-                    async with httpx.AsyncClient(
-                        follow_redirects=True, timeout=20.0
-                    ) as client:
-                        sub_res = await client.get(sub_url, headers=headers)
-                        if sub_res.is_success:
-                            entries = parse_subtitles(sub_res.text)
-                except Exception:
-                    entries = []
-
-            # 3) 沒字幕時只抓輕量純音軌給 Whisper，影片本身照常串流播放
-            if not entries:
-                with tempfile.TemporaryDirectory(
-                    prefix="echosub_", ignore_cleanup_errors=True
-                ) as tmpdir:
-                    await job.set_status(
-                        "影片已開播，背景只下載輕量音軌供 Whisper 辨識...",
-                        stage="downloading",
-                    )
-                    audio_path = await download_youtube_audio(
-                        body.url, Path(tmpdir), on_progress=report_download
-                    )
-                    await job.set_status(
-                        f"正在使用 Whisper ({settings.whisper_model_id}) 轉錄語音...",
-                        stage="whisper",
-                    )
-                    detected_lang, entries = await transcriber.transcribe(
-                        audio_path, language=body.source_lang
-                    )
-
-        if not entries:
-            raise RuntimeError("未能取得任何字幕內容")
-
-        try:
-            await _run_translation_into_job(
-                job,
-                entries,
-                translator,
-                jobs=jobs,
-                source_lang=detected_lang,
-                target_lang=tgt,
-                context_window=settings.context_window,
-            )
-        finally:
-            if title_task is not None and not title_task.done():
-                try:
-                    await asyncio.wait_for(title_task, timeout=2.0)
-                except Exception:
-                    title_task.cancel()
-
-    job = jobs.create_job(
-        kind="youtube" if is_youtube else "media",
-        source_label=body.url,
-        video_url=body.url if is_youtube else None,
-        runner=runner,
+    job = launch_url_job(
+        jobs=jobs,
+        translator=translator,
+        transcriber=transcriber,
+        settings=settings,
+        url=body.url,
+        source_lang=body.source_lang,
+        target_lang=body.target_lang,
+        fallback_whisper=body.fallback_whisper,
+        force_whisper=body.force_whisper,
+        origin="interactive",
     )
     return StreamingResponse(
         jobs.stream_events(job),
@@ -934,6 +1035,7 @@ async def media_transcribe_stream(
             f"正在使用 Whisper ({settings.whisper_model_id}) 辨識 {filename}...",
             stage="whisper",
         )
+        await _notify_if_waiting_for_queue_whisper(jobs, job)
         detected_lang, entries = await transcriber.transcribe(
             media_path, language=source_lang
         )
@@ -1038,38 +1140,16 @@ async def media_transcribe_path_stream(
                 media_type="application/x-ndjson; charset=utf-8",
             )
 
-    async def runner(job: TranslationJob) -> None:
-        job.media_path = resolved_str
-        job.video_url = f"/jobs/{job.job_id}/media"
-
-        await job.set_status(
-            f"正在使用 Whisper ({settings.whisper_model_id}) 辨識 {filename}...",
-            stage="whisper",
-        )
-        detected_lang, entries = await transcriber.transcribe(
-            media_path, language=body.source_lang
-        )
-
-        if not entries:
-            raise RuntimeError("音檔中沒有辨識到語音內容")
-
-        await _run_translation_into_job(
-            job,
-            entries,
-            translator,
-            jobs=jobs,
-            source_lang=detected_lang,
-            target_lang=tgt,
-            context_window=settings.context_window,
-        )
-
-    job = jobs.create_job(
-        kind="media",
-        source_label=resolved_str,
-        runner=runner,
+    job = launch_media_path_job(
+        jobs=jobs,
+        translator=translator,
+        transcriber=transcriber,
+        settings=settings,
+        media_path=media_path,
+        source_lang=body.source_lang,
+        target_lang=body.target_lang,
+        origin="interactive",
     )
-    job.media_path = resolved_str
-    job.video_url = f"/jobs/{job.job_id}/media"
     return StreamingResponse(
         jobs.stream_events(job),
         media_type="application/x-ndjson; charset=utf-8",

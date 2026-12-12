@@ -106,8 +106,28 @@ class JobDatabase:
                     FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS queue_items (
+                    item_id TEXT PRIMARY KEY,
+                    batch_id TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    kind TEXT NOT NULL,
+                    source_value TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    source_lang TEXT NOT NULL DEFAULT 'en',
+                    target_lang TEXT NOT NULL DEFAULT 'zh-TW',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    job_id TEXT,
+                    error TEXT,
+                    summary_status TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE SET NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_jobs_updated_at ON jobs(updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_jobs_file_name ON jobs(file_name COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS idx_queue_items_status_pos
+                    ON queue_items(status, position ASC, created_at ASC);
                 CREATE INDEX IF NOT EXISTS idx_jobs_source_label ON jobs(source_label COLLATE NOCASE);
                 """
             )
@@ -640,6 +660,171 @@ class JobDatabase:
             "created_at": created_at,
             "updated_at": now,
         }
+
+    @staticmethod
+    def _row_to_queue_item(row: sqlite3.Row) -> dict:
+        return {
+            "item_id": row["item_id"],
+            "batch_id": row["batch_id"],
+            "position": row["position"],
+            "kind": row["kind"],
+            "source_value": row["source_value"],
+            "title": row["title"],
+            "source_lang": row["source_lang"],
+            "target_lang": row["target_lang"],
+            "status": row["status"],
+            "job_id": row["job_id"],
+            "error": row["error"],
+            "summary_status": row["summary_status"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def add_queue_items(self, items: list[dict]) -> list[dict]:
+        if not items:
+            return []
+        now = time.time()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(MAX(position), 0) AS max_pos FROM queue_items"
+            ).fetchone()
+            next_pos = int(row["max_pos"] or 0) + 1
+            rows_to_insert = []
+            for idx, item in enumerate(items):
+                rows_to_insert.append(
+                    (
+                        item["item_id"],
+                        item["batch_id"],
+                        next_pos + idx,
+                        item["kind"],
+                        item["source_value"],
+                        item.get("title") or "",
+                        item.get("source_lang") or "en",
+                        item.get("target_lang") or "zh-TW",
+                        item.get("status") or "pending",
+                        item.get("job_id"),
+                        item.get("error"),
+                        item.get("summary_status") or "",
+                        float(item.get("created_at") or now),
+                        float(item.get("updated_at") or now),
+                    )
+                )
+            self._conn.executemany(
+                """
+                INSERT INTO queue_items (
+                    item_id, batch_id, position, kind, source_value, title,
+                    source_lang, target_lang, status, job_id, error, summary_status,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows_to_insert,
+            )
+            self._conn.commit()
+            ids = [r[0] for r in rows_to_insert]
+            placeholders = ",".join("?" for _ in ids)
+            created_rows = self._conn.execute(
+                f"SELECT * FROM queue_items WHERE item_id IN ({placeholders}) ORDER BY position ASC",
+                ids,
+            ).fetchall()
+        return [self._row_to_queue_item(r) for r in created_rows]
+
+    def list_queue_items(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM queue_items ORDER BY position ASC, created_at ASC"
+            ).fetchall()
+        return [self._row_to_queue_item(r) for r in rows]
+
+    def get_queue_item(self, item_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM queue_items WHERE item_id = ?", (item_id,)
+            ).fetchone()
+        return self._row_to_queue_item(row) if row else None
+
+    def get_queue_item_by_job(self, job_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM queue_items WHERE job_id = ?", (job_id,)
+            ).fetchone()
+        return self._row_to_queue_item(row) if row else None
+
+    def update_queue_item(self, item_id: str, **fields: Any) -> dict | None:
+        allowed = {"status", "job_id", "error", "title", "position", "summary_status"}
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return self.get_queue_item(item_id)
+        updates["updated_at"] = time.time()
+        set_clause = ", ".join(f"{k} = ?" for k in updates)
+        values = list(updates.values()) + [item_id]
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE queue_items SET {set_clause} WHERE item_id = ?",
+                values,
+            )
+            self._conn.commit()
+        return self.get_queue_item(item_id)
+
+    def reset_running_queue_items(self) -> int:
+        now = time.time()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE queue_items
+                SET status = 'pending', updated_at = ?
+                WHERE status = 'running'
+                """,
+                (now,),
+            )
+            self._conn.commit()
+            return cur.rowcount
+
+    def get_next_pending_queue_item(self) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM queue_items
+                WHERE status = 'pending'
+                ORDER BY position ASC, created_at ASC
+                LIMIT 1
+                """
+            ).fetchone()
+        return self._row_to_queue_item(row) if row else None
+
+    def reorder_pending_queue_items(self, item_ids: list[str]) -> list[dict]:
+        now = time.time()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT item_id FROM queue_items WHERE status = 'pending' ORDER BY position ASC, created_at ASC"
+            ).fetchall()
+            existing_ids = [r["item_id"] for r in rows]
+            ordered = [i for i in item_ids if i in existing_ids]
+            for i in existing_ids:
+                if i not in ordered:
+                    ordered.append(i)
+            for idx, item_id in enumerate(ordered, start=1):
+                self._conn.execute(
+                    "UPDATE queue_items SET position = ?, updated_at = ? WHERE item_id = ?",
+                    (idx, now, item_id),
+                )
+            self._conn.commit()
+        return self.list_queue_items()
+
+    def delete_queue_item(self, item_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM queue_items WHERE item_id = ?", (item_id,)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def clear_completed_queue_items(self) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM queue_items WHERE status IN ('done', 'cancelled', 'error')"
+            )
+            self._conn.commit()
+            return cur.rowcount
 
     def migrate_from_json_dir(self, cache_dir: Path) -> int:
         """自動將舊版 .jobs_cache/*.json 匯入 SQLite（已存在的 job_id 會跳過）。"""

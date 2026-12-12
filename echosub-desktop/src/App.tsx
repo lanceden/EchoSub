@@ -11,6 +11,7 @@ import {
   Keyboard,
   Languages,
   Link2,
+  ListVideo,
   Loader2,
   Maximize2,
   PanelLeft,
@@ -38,6 +39,7 @@ import {
   GlossaryModal,
   ManualModal,
   parseSubtitleText,
+  QueueDrawer,
   SettingsModal,
   SummaryModal,
   TranscriptSidebar,
@@ -172,6 +174,7 @@ export default function App() {
   const [fullscreenSignal, setFullscreenSignal] = useState(0);
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
   const [glossaryCount, setGlossaryCount] = useState(0);
   const [retranslatingCueId, setRetranslatingCueId] = useState<number | null>(
     null,
@@ -952,6 +955,21 @@ export default function App() {
     void refreshHistory();
   };
 
+  const handleEnqueueLocalFiles = async () => {
+    if (!desktop?.openMediaMultipleDialog) return;
+    const paths = await desktop.openMediaMultipleDialog();
+    if (!paths || paths.length === 0) return;
+    const res = await fetch(`${API_BASE_URL}/queue/paths`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_paths: paths }),
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    setProgressText(`已加入 ${paths.length} 個檔案至背景佇列`);
+  };
+
   const handleSelectHistoryJob = async (job: HistoryJobSummary) => {
     setHistoryOpen(false);
     setSiblingSrtOffer(null);
@@ -1548,6 +1566,15 @@ export default function App() {
               >
                 <BookOpen className="h-4 w-4 text-[#8c92aa]" />
                 <span>操作手冊</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setQueueOpen(true)}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-[#c8cce0] transition hover:bg-white/[0.06] hover:text-white"
+              >
+                <ListVideo className="h-4 w-4 text-[#8c92aa]" />
+                <span>批次佇列</span>
               </button>
 
               <button
@@ -2274,6 +2301,22 @@ export default function App() {
                 }
               }
             : undefined
+        }
+      />
+
+      <QueueDrawer
+        open={queueOpen}
+        onClose={() => setQueueOpen(false)}
+        apiBaseUrl={API_BASE_URL}
+        activeJobId={currentJobId}
+        onSelectJob={(jobId, title) => {
+          setSiblingSrtOffer(null);
+          setSelectedMediaPath(null);
+          setSelectedMediaName(title);
+          void attachToJobStream(jobId, title);
+        }}
+        onEnqueueLocalFiles={
+          desktop?.openMediaMultipleDialog ? handleEnqueueLocalFiles : undefined
         }
       />
     </div>

@@ -35,6 +35,7 @@ class TranslationJob:
     cues: list[dict] = field(default_factory=list)
     error: str | None = None
     last_position_ms: int = 0
+    origin: str = "interactive"  # "interactive" | "queue"
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     _cond: asyncio.Condition = field(default_factory=asyncio.Condition, repr=False)
@@ -166,6 +167,7 @@ class JobManager:
         self._jobs: dict[str, TranslationJob] = {}
         self._glossary_mem: list[dict[str, str]] = []
         self._summaries_mem: dict[str, dict] = {}
+        self._finish_callbacks: list[Callable[[TranslationJob], Awaitable[None] | None]] = []
         self._cache_dir = cache_dir
         resolved_db = db_path or (
             (cache_dir.parent / "echosub.db") if cache_dir else None
@@ -181,6 +183,7 @@ class JobManager:
         kind: str,
         source_label: str,
         video_url: str | None = None,
+        origin: str = "interactive",
         runner: Callable[[TranslationJob], Awaitable[None]],
     ) -> TranslationJob:
         job_id = uuid.uuid4().hex[:12]
@@ -189,12 +192,30 @@ class JobManager:
             kind=kind,
             source_label=source_label,
             video_url=video_url,
+            origin=origin,
         )
         self._jobs[job_id] = job
         self._persist_job(job)
 
         self._start_task(job, runner)
         return job
+
+    def register_finish_callback(
+        self, callback: Callable[[TranslationJob], Awaitable[None] | None]
+    ) -> None:
+        self._finish_callbacks.append(callback)
+
+    def has_active_interactive_job(self) -> bool:
+        return any(
+            j.status == "running" and j.origin == "interactive"
+            for j in self._jobs.values()
+        )
+
+    def get_active_queue_job(self) -> TranslationJob | None:
+        for j in self._jobs.values():
+            if j.status == "running" and j.origin == "queue":
+                return j
+        return None
 
     def resume_job(
         self,
@@ -242,6 +263,13 @@ class JobManager:
                 await job.mark_error(str(exc))
             finally:
                 self._persist_job(job)
+                for cb in list(self._finish_callbacks):
+                    try:
+                        res = cb(job)
+                        if asyncio.iscoroutine(res):
+                            await res
+                    except Exception:
+                        logger.debug("任務完成回呼執行失敗 (%s)", job.job_id, exc_info=True)
 
         job._task = asyncio.create_task(
             _wrapped(), name=f"echosub-job-{job.job_id}"

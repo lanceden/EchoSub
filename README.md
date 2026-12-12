@@ -187,6 +187,8 @@ LOCAL_MODEL_ID=tencent/HY-MT1.5-1.8B
 | `POST` | `/translate_srt` | 上傳 `.srt` 或 `.vtt`，整份翻完回傳 JSON |
 | `POST` | `/translate_srt_stream` | 上傳 `.srt` 或 `.vtt`，以 `text/plain` 逐段串流回傳雙語 SRT |
 | `POST` | `/translate_srt_test` | 只翻前 `max_seconds` 秒（預設 10 秒），方便快速測試模型 |
+| `GET` / `POST` | `/jobs/{job_id}/summary` | 讀取或使用目前翻譯模型生成 AI 章節大綱與重點筆記（持久化於 SQLite） |
+| `GET` / `POST` / `DELETE` | `/queue`、`/queue/playlist`、`/queue/paths`、`/queue/upload` | 批次佇列排程管理（展開 YouTube 播放清單、多檔本機路徑或上傳、互動任務優先） |
 
 翻譯 API 皆支援指定 `source_lang` 與 `target_lang`（預設 `en` → `zh-TW`，並透過 OpenCC 轉為台灣常用繁體詞彙）；翻譯結果、播放進度、詞彙表與設定皆永久保存於本機使用者資料目錄（Windows 預設 `%APPDATA%\EchoSub\` 內的 `echosub.db` 與 `.env`，升級版本不會覆蓋，詳見 [操作手冊](./docs/USER_GUIDE.md) 的備份說明）。
 

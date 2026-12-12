@@ -8,9 +8,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from config import ENV_FILE, get_data_dir, get_settings, is_configured
+from routes.queue import router as queue_router
 from routes.settings import router as settings_router
 from routes.translate import backfill_url_titles, router as translate_router
 from services.jobs import JobManager
+from services.queue import QueueManager
 from services.transcriber import WhisperTranscriber
 from services.translator import create_translator
 
@@ -59,6 +61,14 @@ async def lifespan(app: FastAPI):
     app.state.translator = translator
     app.state.transcriber = WhisperTranscriber(settings)
     app.state.jobs = jobs
+    queue = QueueManager(
+        jobs=jobs,
+        get_translator=lambda: app.state.translator,
+        get_transcriber=lambda: app.state.transcriber,
+        get_settings=get_settings,
+    )
+    queue.startup()
+    app.state.queue = queue
     app.state.warmup_task = None
     app.state.title_backfill_task = None
 
@@ -106,6 +116,7 @@ async def lifespan(app: FastAPI):
             bg_task = getattr(app.state, task_attr, None)
             if bg_task and not bg_task.done():
                 bg_task.cancel()
+        await queue.shutdown()
         await jobs.shutdown()
         current_translator = getattr(app.state, "translator", None)
         if current_translator is not None:
@@ -125,6 +136,7 @@ app.add_middleware(
 )
 app.include_router(settings_router)
 app.include_router(translate_router)
+app.include_router(queue_router)
 
 
 @app.get("/")

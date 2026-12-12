@@ -393,6 +393,36 @@ function registerIpcHandlers() {
     };
   });
 
+  ipcMain.handle("dialog:openMediaMultiple", async () => {
+    if (!mainWindow) return [];
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: "選擇多個影音檔案加入佇列",
+      properties: ["openFile", "multiSelections"],
+      filters: [
+        {
+          name: "影音檔案",
+          extensions: [
+            "mp4",
+            "webm",
+            "mkv",
+            "mov",
+            "m4v",
+            "avi",
+            "mp3",
+            "wav",
+            "m4a",
+            "flac",
+            "ogg",
+            "aac",
+          ],
+        },
+        { name: "所有檔案", extensions: ["*"] },
+      ],
+    });
+    if (result.canceled) return [];
+    return result.filePaths || [];
+  });
+
   ipcMain.handle("dialog:openSrt", async () => {
     if (!mainWindow) return null;
     const result = await dialog.showOpenDialog(mainWindow, {

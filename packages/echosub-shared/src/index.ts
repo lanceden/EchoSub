@@ -6,6 +6,10 @@ export {
   GITHUB_MANUAL_URL,
 } from "./components/ManualModal";
 export {
+  default as QueueDrawer,
+  type QueueItemData,
+} from "./components/QueueDrawer";
+export {
   default as SettingsModal,
   type AppSettingsPayload,
   type SavedHealthSnapshot,

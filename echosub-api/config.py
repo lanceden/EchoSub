@@ -87,6 +87,7 @@ class Settings(BaseSettings):
     opencc_config: str = "s2twp"
     max_input_chars: int = 1500
     context_window: int = 1  # 翻譯時附帶前後幾句作為上下文
+    auto_summary: Literal["off", "queue", "all"] = "off"
 
     # CORS 設定（逗號分隔）
     cors_origins: str = "http://localhost:3000,http://localhost:3001"

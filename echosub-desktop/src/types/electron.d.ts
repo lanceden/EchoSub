@@ -46,6 +46,7 @@ export interface EchoSubDesktopAPI {
   platform: string;
   apiUrl: string;
   openMediaDialog: () => Promise<OpenMediaResult | null>;
+  openMediaMultipleDialog: () => Promise<string[]>;
   openSrtDialog: () => Promise<OpenSrtResult | null>;
   saveSrtDialog: (
     defaultPath: string,

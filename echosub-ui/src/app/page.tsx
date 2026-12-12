@@ -17,6 +17,7 @@ import {
   Keyboard,
   Languages,
   Link2,
+  ListVideo,
   Loader2,
   Maximize2,
   PanelLeft,
@@ -40,6 +41,7 @@ import {
   GlossaryModal,
   ManualModal,
   parseSubtitleText,
+  QueueDrawer,
   SettingsModal,
   SummaryModal,
   TranscriptSidebar,
@@ -170,6 +172,8 @@ export default function Page() {
   const [fullscreenSignal, setFullscreenSignal] = useState(0);
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const queueFileInputRef = useRef<HTMLInputElement | null>(null);
   const [glossaryCount, setGlossaryCount] = useState(0);
   const [retranslatingCueId, setRetranslatingCueId] = useState<number | null>(
     null,
@@ -1194,6 +1198,15 @@ export default function Page() {
                 <BookOpen className="h-4 w-4 text-[#8c92aa]" />
                 <span>操作手冊</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setQueueOpen(true)}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-[#c8cce0] transition hover:bg-white/[0.06] hover:text-white"
+              >
+                <ListVideo className="h-4 w-4 text-[#8c92aa]" />
+                <span>批次佇列</span>
+              </button>
             </nav>
 
             {/* Source Mode Shortcuts */}
@@ -1747,6 +1760,45 @@ export default function Page() {
           seekToMs(seconds * 1000);
           setSummaryOpen(false);
         }}
+      />
+
+      <input
+        ref={queueFileInputRef}
+        type="file"
+        multiple
+        accept="video/*,audio/*,.mkv,.webm,.mov,.mp4,.mp3,.wav,.m4a,.flac"
+        className="hidden"
+        onChange={async (e) => {
+          const fileList = e.target.files;
+          if (!fileList || fileList.length === 0) return;
+          const formData = new FormData();
+          for (const file of Array.from(fileList)) {
+            formData.append("files", file);
+          }
+          e.target.value = "";
+          const res = await fetch(`${API_BASE_URL}/queue/upload`, {
+            method: "POST",
+            body: formData,
+          });
+          if (res.ok) {
+            setProgressText(`已上傳 ${fileList.length} 個檔案至背景佇列`);
+          }
+        }}
+      />
+
+      <QueueDrawer
+        open={queueOpen}
+        onClose={() => setQueueOpen(false)}
+        apiBaseUrl={API_BASE_URL}
+        activeJobId={currentJobId}
+        onSelectJob={(jobId, title) => {
+          setSelectedMediaName(title);
+          void attachToJobStream(jobId, title);
+        }}
+        onEnqueueLocalFiles={() => {
+          queueFileInputRef.current?.click();
+        }}
+        localFilesLabel="上傳多個本地檔案"
       />
     </div>
   );

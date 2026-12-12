@@ -26,25 +26,24 @@ import {
   Upload,
 } from "lucide-react";
 import EchoSubPlayer, { type AbLoopRange } from "@/components/EchoSubPlayer";
-import GlossaryModal from "@/components/GlossaryModal";
 import HistoryDrawer, {
   type HistoryJobSummary,
 } from "@/components/HistoryDrawer";
-import ManualModal from "@/components/ManualModal";
-import SettingsModal, {
-  type SavedHealthSnapshot,
-} from "@/components/SettingsModal";
-import TranscriptSidebar from "@/components/TranscriptSidebar";
 import {
   buildSrtFromCues,
   DEMO_SUBTITLES,
   DEMO_VIDEO_URL,
   formatDisplayTime,
+  GlossaryModal,
+  ManualModal,
   parseSubtitleText,
+  SettingsModal,
+  TranscriptSidebar,
+  type SavedHealthSnapshot,
   type SubtitleCue,
   type SubtitleDisplayMode,
   type SubtitleFontScale,
-} from "@/lib/subtitles";
+} from "@echosub/shared";
 import type { OpenMediaResult, SiblingSrtInfo } from "@/types/electron";
 
 const API_BASE_URL =
@@ -2176,6 +2175,7 @@ export default function App() {
         open={manualOpen}
         onClose={() => setManualOpen(false)}
         onOpenExternal={desktop?.openExternal}
+        variant="desktop"
       />
 
       <GlossaryModal

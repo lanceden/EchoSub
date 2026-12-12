@@ -11,6 +11,7 @@ EchoSub 是本機執行的雙語字幕工具：輸入 YouTube 網址或本地影
 | 目錄 | 技術 | 說明 |
 | --- | --- | --- |
 | `echosub-api/` | Python 3.11+、FastAPI、pydantic-settings、SQLite、faster-whisper、transformers | 後端（**不在** pnpm workspace）：字幕抓取、Whisper 轉錄、翻譯、任務與斷點續譯 |
+| `packages/echosub-shared/` | TypeScript、React 19 | workspace 成員（`@echosub/shared`）。共用字幕解析與前端元件（不需預先建置） |
 | `echosub-desktop/` | Electron 35 + Vite 7 + React 19 + Tailwind 4 | workspace 成員。桌面版（主力產品），自動在背景啟動／回收 `echosub-api` |
 | `echosub-ui/` | Next.js 16 + React 19 + Tailwind 4 | workspace 成員。網頁版播放器（無後端時有 Demo 模式） |
 | `echosub-extension/` | Chrome / Edge Manifest V3，純 JS | 免建置的瀏覽器擴充套件（**不在** pnpm workspace），呼叫 `http://127.0.0.1:8000` |
@@ -36,7 +37,7 @@ pytest                                         # 測試在 tests/，pytest.ini �
 pnpm all | pnpm frontend | pnpm backend
 pnpm desktop:dev | pnpm desktop:pack           # pack 產出 echosub-desktop/release/win-unpacked/EchoSub.exe
 pnpm ui:dev
-pnpm verify                                    # hygiene + desktop + ui + api 全部檢查
+pnpm verify                                    # hygiene + shared + desktop + ui + api 全部檢查
 ```
 
 ## 修改後的驗證（對齊 CI `.github/workflows/ci.yml`）
@@ -44,6 +45,7 @@ pnpm verify                                    # hygiene + desktop + ui + api �
 依變更範圍在根目錄執行對應檢查，全部通過才算完成（不確定就跑 `pnpm verify`）：
 
 - 動到 `echosub-api/` → `pnpm verify:api`（即 `pytest`）
+- 動到 `packages/echosub-shared/` → `pnpm verify`（需同時檢查桌面版與網頁版相容性）
 - 動到 `echosub-desktop/` → `pnpm verify:desktop`（typecheck + `build:renderer`）
 - 動到 `echosub-ui/` → `pnpm verify:ui`（typecheck + lint）
 - 動到 `package.json`、`pnpm-workspace.yaml`、版本號或新增檔案 → `pnpm verify:hygiene`（禁止子專案 lockfile / `package-lock.json`、檢查桌面版與擴充套件版本一致）
@@ -71,9 +73,9 @@ pnpm verify                                    # hygiene + desktop + ui + api �
 - `electron/main.cjs`：主程序，負責尋找 Python（`ECHOSUB_PYTHON` / `PYTHON` / `runtime.json` / `.venv`）、啟動 `uvicorn`、提供本地靜態伺服器與 IPC；`electron/preload.cjs` 暴露 API，型別在 `src/types/electron.d.ts`。
 - 打包時 `electron-builder` 會把整個 `../echosub-api` 以 `extraResources` 帶入（排除 `.env`、`*.db`、`tests/`、venv 等）。新增後端檔案若不該被打包，記得更新 `package.json` 的 `build.extraResources.filter`。
 
-### 前端程式碼重複
+### 共用前端套件（`packages/echosub-shared/`）
 
-`echosub-desktop/src/` 與 `echosub-ui/src/` 有同名元件與 `lib/subtitles.ts`，但**內容已分歧、並非共用**。修正 UI 共通邏輯（字幕解析、逐字稿側欄、設定視窗、播放器等）時，請評估兩邊是否都需要修改，並在回報中說明。
+字幕解析（`lib/subtitles.ts`）與共用的元件（`DraggableSubtitlesOverlay`、`GlossaryModal`、`ManualModal`、`SettingsModal`、`TranscriptSidebar`）集中在 `packages/echosub-shared/`（`@echosub/shared`），直接匯出 `.ts` / `.tsx` 由 Vite 與 Next 各自轉譯。平台專屬元件（`EchoSubPlayer.tsx`、`HistoryDrawer.tsx`）留在各 app；共用套件內部僅可使用相對路徑（不可使用 `@/`），新增共用元件檔案時須確認兩端全域 CSS 的 `@source` 涵蓋該目錄。
 
 ### 網頁版（`echosub-ui/`）
 

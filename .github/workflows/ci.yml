@@ -67,3 +67,19 @@ jobs:
         run: pnpm install --frozen-lockfile --filter echosub-ui...
       - name: Typecheck & lint
         run: pnpm verify:ui
+
+  shared-check:
+    name: Shared Package Typecheck (@echosub/shared)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter @echosub/shared...
+      - name: Typecheck
+        run: pnpm verify:shared

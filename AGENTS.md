@@ -89,6 +89,16 @@ pnpm verify                                    # hygiene + shared + desktop + ui
 - **文件同步**：新增或變更 API 端點、環境變數或使用者可見功能時，同步更新 `README.md`、`echosub-api/README.md`、`echosub-api/.env.example` 與 `docs/USER_GUIDE.md`（介面內的「操作手冊」會連到該檔）。
 - **測試**：後端新功能請在 `echosub-api/tests/` 補測試；測試不得依賴下載模型權重或網路（`requirements-dev.txt` 不含 torch / whisper，需以 mock 或替身處理）。
 
+## Git 流程：一律開分支、走 PR merge
+
+- **不直接 commit 或 push 到 `main`**。每項工作從最新的 `origin/main` 開分支，命名 `<類型>/<主題>`，類型用 `feat`、`fix`、`docs`、`chore`、`refactor`、`test`。
+- 使用者要求 commit 或收工時，完整流程是：commit 到分支 → `git push -u origin <分支>` → `gh pr create --base main` → CI 通過後 `gh pr merge --merge --delete-branch`。用 merge commit，不用 squash 或 rebase，保留分支歷史。
+- PR 描述寫三件事：改了什麼、為什麼改、怎麼驗證的（跑了哪些指令、結果如何）。
+- CI 失敗、或使用者說要先 review 時，不 merge，回報 PR 連結與狀態。
+- merge 後：本機切回 `main`、`git pull`，再 `git branch -d <分支>` 刪掉本機分支。
+- 一個 PR 只做一件事；不相關的改動分開開 PR。
+- Commit 訊息沿用上方 Conventional Commits 格式；PR 標題同樣格式。
+
 ## 注意事項
 
 - **不要提交**：`.env`、`*.db`、`.jobs_cache/`、`echosub-desktop/release/`、`dist/`、`node_modules/`、`electron/runtime.json` 等本機產物；也不要讀取或外流 `.env` 內的 API Key。

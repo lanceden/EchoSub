@@ -8,7 +8,7 @@ from services.transcriber import WhisperTranscriber
 def _make(unload: bool) -> WhisperTranscriber:
     t = WhisperTranscriber(Settings(whisper_unload_after_use=unload))
     t._model = object()
-    t._transcribe_sync = lambda path, lang=None: ("en", [])  # type: ignore[method-assign]
+    t._transcribe_sync = lambda path, lang=None, on_progress=None: ("en", [])  # type: ignore[method-assign]
     return t
 
 
@@ -27,7 +27,7 @@ def test_keeps_model_when_disabled():
 def test_unloads_even_on_error():
     t = _make(True)
 
-    def boom(path, lang=None):
+    def boom(path, lang=None, on_progress=None):
         raise RuntimeError("x")
 
     t._transcribe_sync = boom  # type: ignore[method-assign]

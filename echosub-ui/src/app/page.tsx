@@ -115,6 +115,7 @@ interface StreamEvent {
   message?: string;
   index?: number;
   total?: number;
+  progress?: number | null;
   start_ms?: number;
   end_ms?: number;
   zh?: string;
@@ -322,6 +323,9 @@ export default function Page() {
           setActiveUrl(resolvedUrl);
         } else if (event.type === "status") {
           setProgressText(event.message ?? "處理中...");
+          if (typeof event.progress === "number") {
+            setProgressPercent(event.progress);
+          }
         } else if (event.type === "cue") {
           const nextCue: SubtitleCue = {
             id: event.index ?? 0,

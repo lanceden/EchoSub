@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Iterator
 import logging
 from pathlib import Path
 import re
@@ -49,6 +50,24 @@ def _decode_audio_16k(audio_path: Path, sample_rate: int = 16000) -> np.ndarray:
 
 
 _WHITESPACE_RE = re.compile(r"\s+")
+
+# (已辨識到的秒數, 音訊總秒數)
+ProgressCallback = Callable[[float, float], None]
+
+
+def _report_segment_progress(
+    segments: Any, duration: float, on_progress: ProgressCallback
+) -> Iterator[Any]:
+    """逐段透傳 faster-whisper 的 segments，並回報已辨識到的音訊位置。"""
+    if duration <= 0:
+        yield from segments
+        return
+    for seg in segments:
+        yield seg
+        try:
+            on_progress(min(float(getattr(seg, "end", 0.0)), duration), duration)
+        except Exception:
+            logger.debug("辨識進度回報失敗", exc_info=True)
 
 
 def _segments_to_entries(
@@ -155,7 +174,10 @@ class WhisperTranscriber:
         return self._model
 
     def _transcribe_sync(
-        self, audio_path: Path, language: str | None = None
+        self,
+        audio_path: Path,
+        language: str | None = None,
+        on_progress: ProgressCallback | None = None,
     ) -> tuple[str, list[SubtitleEntry]]:
         model = self._ensure_loaded_sync()
         audio = _decode_audio_16k(audio_path)
@@ -174,6 +196,10 @@ class WhisperTranscriber:
             condition_on_previous_text=False,
             beam_size=5,
         )
+        if on_progress is not None:
+            segments = _report_segment_progress(
+                segments, float(getattr(info, "duration", 0.0) or 0.0), on_progress
+            )
         entries = _segments_to_entries(segments)
         detected_lang = getattr(info, "language", None) or language or "en"
         return detected_lang, entries
@@ -196,12 +222,17 @@ class WhisperTranscriber:
         logger.info("已卸載 Whisper 模型")
 
     async def transcribe(
-        self, audio_path: Path, *, language: str | None = None
+        self,
+        audio_path: Path,
+        *,
+        language: str | None = None,
+        on_progress: ProgressCallback | None = None,
     ) -> tuple[str, list[SubtitleEntry]]:
+        """轉錄音檔。on_progress(已處理秒數, 總秒數) 會在背景執行緒中被呼叫。"""
         async with self._lock:
             try:
                 return await asyncio.to_thread(
-                    self._transcribe_sync, audio_path, language
+                    self._transcribe_sync, audio_path, language, on_progress
                 )
             finally:
                 if self.settings.whisper_unload_after_use:

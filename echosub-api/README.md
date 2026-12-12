@@ -19,6 +19,7 @@ uvicorn main:app --reload --port 8000
 - `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`：`openai` 模式使用的端點與模型（支援 Ollama / LM Studio / OpenAI / Gemini）
 - `OPENAI_DISABLE_THINKING`：預設 `false`。設為 `true` 時，`openai` 模式的請求會附帶 `chat_template_kwargs.enable_thinking=false`，讓 Qwen3 等推理模型略過思考過程（適用 vLLM / oMLX / llama.cpp）
 - `WHISPER_MODEL_ID`：`faster-whisper` 模型名稱，預設 `large-v3-turbo`（首次用到才載入）
+- `WHISPER_UNLOAD_AFTER_USE`：轉錄完成後卸載模型以釋放 VRAM，預設 `true`；連續轉錄多個檔案想省去重新載入時間可設為 `false`
 - `SOURCE_LANG` / `TARGET_LANG`：預設來源與目標語言（預設 `en` → `zh-TW`）
 - `CORS_ORIGINS`：允許存取的前端網域，逗號分隔（預設 `http://localhost:3000,http://localhost:3001`）
 

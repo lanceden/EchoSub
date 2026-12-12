@@ -178,10 +178,31 @@ class WhisperTranscriber:
         detected_lang = getattr(info, "language", None) or language or "en"
         return detected_lang, entries
 
+    def unload(self) -> None:
+        """釋放 Whisper 模型，讓 VRAM／記憶體還給系統（下次轉錄會重新載入）。"""
+        if self._model is None:
+            return
+        self._model = None
+        import gc
+
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        logger.info("已卸載 Whisper 模型")
+
     async def transcribe(
         self, audio_path: Path, *, language: str | None = None
     ) -> tuple[str, list[SubtitleEntry]]:
         async with self._lock:
-            return await asyncio.to_thread(
-                self._transcribe_sync, audio_path, language
-            )
+            try:
+                return await asyncio.to_thread(
+                    self._transcribe_sync, audio_path, language
+                )
+            finally:
+                if self.settings.whisper_unload_after_use:
+                    self.unload()

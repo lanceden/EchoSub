@@ -83,6 +83,8 @@ class Settings(BaseSettings):
     whisper_model_id: str = "large-v3-turbo"
     whisper_device: str = "auto"  # auto / cuda / cpu
     whisper_compute_type: str = "auto"  # auto / float16 / int8
+    # 轉錄完成後立即卸載模型以釋放 VRAM／記憶體（連續轉錄多個檔案時每次需重新載入）
+    whisper_unload_after_use: bool = True
 
     # 語言與字幕設定
     source_lang: str = "en"

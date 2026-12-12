@@ -5,7 +5,8 @@ import logging
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Request
+import httpx
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from config import (
@@ -43,6 +44,12 @@ class SettingsUpdateRequest(BaseModel):
     preload_on_startup: bool | None = None
     auto_summary: Literal["off", "queue", "all"] | None = None
     load_now: bool = False
+
+
+class ListModelsRequest(BaseModel):
+    backend: Literal["openai", "anthropic", "gemini"]
+    base_url: str | None = None
+    api_key: str | None = None
 
 
 def _get_env_file(request: Request) -> Path:
@@ -217,3 +224,124 @@ async def update_app_settings(request: Request, body: SettingsUpdateRequest):
             "whisper_model": new_settings.whisper_model_id,
         },
     }
+
+
+def _extract_error_detail(resp: httpx.Response) -> str:
+    try:
+        payload = resp.json()
+        if isinstance(payload, dict):
+            err = payload.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                return str(err["message"])
+            if payload.get("message"):
+                return str(payload["message"])
+            if payload.get("detail"):
+                return str(payload["detail"])
+    except Exception:
+        pass
+    text = resp.text.strip()
+    return text[:200] if text else f"HTTP {resp.status_code}"
+
+
+def _parse_models_payload(payload: object, strip_models_prefix: bool = False) -> list[dict[str, str]]:
+    if not isinstance(payload, dict):
+        return []
+    raw_items = payload.get("data")
+    if not isinstance(raw_items, list):
+        raw_items = payload.get("models")
+    if not isinstance(raw_items, list):
+        return []
+
+    seen: set[str] = set()
+    models: list[dict[str, str]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        raw_id = str(item.get("id") or item.get("name") or "").strip()
+        if not raw_id:
+            continue
+        model_id = (
+            raw_id[len("models/") :]
+            if strip_models_prefix and raw_id.startswith("models/")
+            else raw_id
+        )
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        display_name = str(item.get("display_name") or item.get("displayName") or "").strip()
+        label = f"{display_name} ({model_id})" if display_name and display_name != model_id else model_id
+        models.append({"id": model_id, "label": label})
+    return models
+
+
+@router.post("/settings/models")
+async def list_provider_models(request: Request, body: ListModelsRequest):
+    """向 OpenAI / Ollama / Anthropic / Gemini 端點即時查詢可用模型清單。"""
+    env_file = _get_env_file(request)
+    current = load_settings(env_file) if env_file != ENV_FILE else get_settings()
+
+    if body.backend == "anthropic":
+        api_key = (body.api_key or "").strip() or current.anthropic_api_key.strip()
+        if not api_key:
+            raise HTTPException(status_code=400, detail="請先填入 Claude API Key 再查詢模型清單")
+        base_url = ((body.base_url or "").strip() or current.anthropic_base_url or "https://api.anthropic.com").rstrip("/")
+        url = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
+        headers = {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+        }
+        strip_prefix = False
+    elif body.backend == "gemini":
+        api_key = (body.api_key or "").strip() or current.gemini_api_key.strip()
+        if not api_key:
+            raise HTTPException(status_code=400, detail="請先填入 Gemini API Key 再查詢模型清單")
+        base_url = (
+            (body.base_url or "").strip()
+            or current.gemini_base_url
+            or "https://generativelanguage.googleapis.com/v1beta/openai/"
+        ).rstrip("/")
+        url = f"{base_url}/models"
+        headers = {"Authorization": f"Bearer {api_key}"}
+        strip_prefix = True
+    else:
+        api_key = (body.api_key or "").strip() or current.openai_api_key.strip()
+        base_url = (
+            (body.base_url or "").strip()
+            or current.openai_base_url
+            or "http://localhost:11434/v1"
+        ).rstrip("/")
+        url = f"{base_url}/models"
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        strip_prefix = False
+
+    client_override: httpx.AsyncClient | None = getattr(
+        request.app.state, "models_http_client", None
+    )
+    try:
+        if client_override is not None:
+            resp = await client_override.get(url, headers=headers)
+        else:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(url, headers=headers)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"無法連線至模型清單端點：{exc}",
+        ) from exc
+
+    if resp.status_code >= 400:
+        raise HTTPException(
+            status_code=resp.status_code,
+            detail=f"查詢模型清單失敗（HTTP {resp.status_code}）：{_extract_error_detail(resp)}",
+        )
+
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="模型清單端點回傳了非 JSON 格式的內容",
+        ) from exc
+
+    models = _parse_models_payload(payload, strip_models_prefix=strip_prefix)
+    return {"models": models, "count": len(models)}

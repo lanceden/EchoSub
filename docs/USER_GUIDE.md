@@ -43,23 +43,23 @@ EchoSub 提供三種使用形態，共用同一套本地 `echosub-api` 後端：
 - 預設**不會**在首次啟動時自動下載大型模型，需在設定視窗確認儲存或實際開始翻譯時才下載。
 
 ### 模式 B：OpenAI / Ollama 相容 API（`openai`）
-- 支援 OpenAI 官方或任何 OpenAI 相容端點，無獨立顯卡也能流暢翻譯：
-  - **OpenAI**：Base URL 填 `https://api.openai.com/v1`，填入你的 `sk-...` API Key，模型建議 `gpt-4o-mini` 或 `gpt-4.1-mini`。
-  - **本機 Ollama**：Base URL 填 `http://localhost:11434/v1`，API Key 填 `ollama`，模型填本機已拉取的模型（如 `qwen3:8b`）。
-  - **低階顯卡／無獨顯推薦**：`ollama pull ali6parmak/hy-mt1.5:1.8b`（約 1.1 GB），模型名稱填 `ali6parmak/hy-mt1.5:1.8b`。模型名稱含 `hy-mt` 時會自動改用 HY-MT 官方單句提示格式（不附前後句），避免把上下文一起翻出。
-- 介面內提供一鍵「快速填入」按鈕，點選後只需貼上 API Key 即可儲存。
+- 支援 OpenAI 官方或任何 OpenAI 相容端點，無獨立顯卡也能流暢翻譯（詳細速度與品質實測見 [翻譯模型實測比較（MODEL_BENCHMARK.md）](./MODEL_BENCHMARK.md)）：
+  - **低階顯卡／無獨顯首選（本機 Ollama）**：`ollama pull ali6parmak/hy-mt1.5:1.8b`（約 1.1 GB），Base URL 填 `http://localhost:11434/v1`，API Key 填 `ollama`，模型名稱填 `ali6parmak/hy-mt1.5:1.8b`（實測平均 0.09 秒／句）。模型名稱含 `hy-mt` 時會自動改用 HY-MT 官方單句提示格式（不附前後句），避免把上下文一起翻出。
+  - **8 GB+ VRAM 本機 Ollama**：模型填 `qwen3:8b`（約 5.2 GB，勾選「關閉模型思考」後實測平均 0.21 秒／句）。
+  - **OpenAI**：Base URL 填 `https://api.openai.com/v1`，填入你的 `sk-...` API Key，模型建議 `gpt-4.1-mini` 或 `gpt-6.1-terra`。
+- 介面內提供一鍵「快速填入」按鈕，並支援點擊「**查詢可用模型**」直接向端點抓取模型清單作為下拉選單。
 - **關閉模型思考**：使用 Qwen3 等推理模型（例如自架的 vLLM / oMLX / llama.cpp）時，模型會先寫一大段思考過程才輸出譯文，翻字幕會很慢。勾選設定視窗中的「關閉模型思考」後，每句耗時可從十幾秒降到 1 秒內（本機 Ollama `qwen3:8b` 實測由約 9 秒降到 0.2 秒）。Base URL 為 Ollama（埠 `11434` 或網址含 `ollama`）時會自動改送 `reasoning_effort: "none"`，其他端點送 `chat_template_kwargs.enable_thinking=false`。預設關閉；OpenAI 官方等不支援此參數的端點請保持關閉。
 
 ### 模式 C：Anthropic Claude（`anthropic`）
 - 原生呼叫 Anthropic Messages API（`https://api.anthropic.com/v1/messages`）：
   - **API Key**：填入你的 Anthropic API Key（`sk-ant-...`）。
-  - **模型名稱**：內建 `claude-haiku-4-5`（速度快、成本低，推薦用於長片字幕）與 `claude-sonnet-4-5`（翻譯語氣更細膩）快速按鈕，也可手動輸入其他 Claude 模型 ID。
+  - **模型名稱**：內建 `claude-haiku-5-5`（Claude Haiku 5.5，速度快、成本低，推薦用於長片字幕）與 `claude-sonnet-5-5`（Claude Sonnet 5.5，翻譯語氣更細膩）快速按鈕，也可透過「**查詢可用模型**」從 Anthropic API 取得完整模型下拉選單或手動輸入其他 Claude 模型 ID。
   - **API Base URL**：預設為 `https://api.anthropic.com`，若有使用企業代理端點可自行修改。
 
 ### 模式 D：Google Gemini（`gemini`）
 - 獨立儲存 Gemini API Key（與 OpenAI / Claude 各自獨立，切換引擎互不覆蓋）：
   - **API Key**：填入你的 Google AI Studio / Gemini API Key（`AIza...`）。
-  - **模型名稱**：內建 `gemini-2.5-flash`（推薦）與 `gemini-2.5-pro` 快速按鈕。
+  - **模型名稱**：內建 `gemini-4-hydrogen`（Gemini 4 Hydrogen，推薦）與 `gemini-4-carbon`（Gemini 4 Carbon，旗艦推理）快速按鈕，也可透過「**查詢可用模型**」從 Gemini API 取得完整模型下拉選單。
   - **API Base URL**：預設為 `https://generativelanguage.googleapis.com/v1beta/openai/`。
 
 > **安全提示**：所有 API Key 僅儲存在你本機的使用者資料目錄 `.env`（Windows 預設 `%APPDATA%\EchoSub\.env`）中，不會上傳至任何第三方伺服器；下次編輯其他設定時若 API Key 欄位留空，系統會自動保留原先已儲存的金鑰。

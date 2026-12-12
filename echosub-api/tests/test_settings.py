@@ -192,9 +192,104 @@ def test_create_translator_supports_gemini():
     settings = Settings(
         translator_backend="gemini",
         gemini_api_key="AIzaSy-demo",
-        gemini_model="gemini-2.5-flash",
+        gemini_model="gemini-4-hydrogen",
     )
     translator = create_translator(settings)
     assert isinstance(translator, GeminiTranslator)
     assert translator.backend_name == "gemini"
-    assert translator.model_name == "gemini-2.5-flash"
+    assert translator.model_name == "gemini-4-hydrogen"
+
+
+def test_list_provider_models_fetches_all_three_backends(tmp_path: Path):
+    import httpx
+
+    captured_requests: list[tuple[str, dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_requests.append((str(request.url), dict(request.headers)))
+        if "anthropic" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "claude-haiku-5-5", "display_name": "Claude Haiku 5.5"},
+                        {"id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5"},
+                    ]
+                },
+            )
+        if "generativelanguage" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "models/gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen"},
+                        {"id": "models/gemini-4-carbon"},
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "ali6parmak/hy-mt1.5:1.8b"},
+                    {"id": "qwen3:8b"},
+                ]
+            },
+        )
+
+    app = FastAPI()
+    app.state.env_file = tmp_path / ".env"
+    app.state.translator_factory = DummyTranslator
+    app.include_router(settings_router)
+    app.state.models_http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    with TestClient(app) as client:
+        # 1. OpenAI / Ollama
+        res_openai = client.post(
+            "/settings/models",
+            json={
+                "backend": "openai",
+                "base_url": "http://localhost:11434/v1",
+                "api_key": "ollama",
+            },
+        )
+        assert res_openai.status_code == 200
+        assert [m["id"] for m in res_openai.json()["models"]] == [
+            "ali6parmak/hy-mt1.5:1.8b",
+            "qwen3:8b",
+        ]
+
+        # 2. Anthropic without key -> 400
+        res_no_key = client.post("/settings/models", json={"backend": "anthropic"})
+        assert res_no_key.status_code == 400
+
+        # 3. Anthropic with key
+        res_claude = client.post(
+            "/settings/models",
+            json={
+                "backend": "anthropic",
+                "base_url": "https://api.anthropic.com",
+                "api_key": "sk-ant-test",
+            },
+        )
+        assert res_claude.status_code == 200
+        assert res_claude.json()["models"][0] == {
+            "id": "claude-haiku-5-5",
+            "label": "Claude Haiku 5.5 (claude-haiku-5-5)",
+        }
+
+        # 4. Gemini strips models/ prefix
+        res_gemini = client.post(
+            "/settings/models",
+            json={
+                "backend": "gemini",
+                "api_key": "AIza-test",
+            },
+        )
+        assert res_gemini.status_code == 200
+        assert [m["id"] for m in res_gemini.json()["models"]] == [
+            "gemini-4-hydrogen",
+            "gemini-4-carbon",
+        ]
+        assert captured_requests[1][1].get("x-api-key") == "sk-ant-test"
+        assert captured_requests[2][1].get("authorization") == "Bearer AIza-test"

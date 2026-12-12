@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 import json
 import logging
 from pathlib import Path
@@ -27,30 +27,79 @@ class TranslationJob:
     remote_is_hls: bool = False
     source_lang: str = "en"
     target_lang: str = "zh-TW"
-    source_entries: list[dict] = field(default_factory=list)
+    source_entries: InitVar[list[dict] | None] = None
     status: str = "running"  # "running" | "done" | "error" | "cancelled"
     stage: str = "queued"
     message: str = "任務已建立..."
     total: int | None = None
-    cues: list[dict] = field(default_factory=list)
+    cues: InitVar[list[dict] | None] = None
     error: str | None = None
     last_position_ms: int = 0
     origin: str = "interactive"  # "interactive" | "queue"
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
+    # 歷史任務啟動時只載入 metadata 與句數；字幕內容在第一次存取 cues／source_entries 時才由 loader 讀取。
+    cue_count_hint: int = field(default=0, repr=False)
+    source_count_hint: int = field(default=0, repr=False)
+    content_loader: Callable[[TranslationJob], tuple[list[dict], list[dict]]] | None = field(
+        default=None, repr=False
+    )
     _cond: asyncio.Condition = field(default_factory=asyncio.Condition, repr=False)
     _task: asyncio.Task | None = field(default=None, repr=False)
+
+    def __post_init__(
+        self,
+        source_entries: list[dict] | None,
+        cues: list[dict] | None,
+    ) -> None:
+        # 參數順序必須與 InitVar 欄位宣告順序一致（source_entries 在前、cues 在後）
+        lazy = self.content_loader is not None
+        self._cues: list[dict] | None = cues if cues is not None else (None if lazy else [])
+        self._source_entries: list[dict] | None = (
+            source_entries if source_entries is not None else (None if lazy else [])
+        )
+
+    @property
+    def content_loaded(self) -> bool:
+        return self._cues is not None and self._source_entries is not None
+
+    def _ensure_content(self) -> None:
+        if self._cues is not None and self._source_entries is not None:
+            return
+        loader = self.content_loader
+        src: list[dict] = []
+        cues: list[dict] = []
+        if loader is not None:
+            src, cues = loader(self)
+        if self._source_entries is None:
+            self._source_entries = src
+        if self._cues is None:
+            self._cues = cues
+        self.content_loader = None
+
+    @property
+    def cue_count(self) -> int:
+        """已完成句數；未載入內容時直接用啟動時查得的計數，不觸發載入。"""
+        if self._cues is not None:
+            return len(self._cues)
+        return self.cue_count_hint
+
+    @property
+    def source_count(self) -> int:
+        if self._source_entries is not None:
+            return len(self._source_entries)
+        return self.source_count_hint
 
     @property
     def effective_total(self) -> int:
         """總句數：優先用已記錄的 total，缺漏（如中斷時尚未寫入）則以原文句數、最後才以已完成句數推算。"""
-        return self.total or len(self.source_entries) or len(self.cues)
+        return self.total or self.source_count or self.cue_count
 
     @property
     def can_resume(self) -> bool:
         return (
-            bool(self.source_entries)
-            and len(self.cues) < len(self.source_entries)
+            self.source_count > 0
+            and self.cue_count < self.source_count
             and self.status in {"cancelled", "error"}
         )
 
@@ -71,8 +120,8 @@ class TranslationJob:
             "status": self.status,
             "stage": self.stage,
             "message": self.message,
-            "total": self.effective_total if self.total is None and self.source_entries else self.total,
-            "completed": len(self.cues),
+            "total": self.effective_total if self.total is None and self.source_count else self.total,
+            "completed": self.cue_count,
             "can_resume": self.can_resume,
             "error": self.error,
             "last_position_ms": self.last_position_ms,
@@ -158,6 +207,33 @@ class TranslationJob:
             self.message = f"已手動停止（保留已翻譯的 {len(self.cues)} 句）"
             self.updated_at = time.time()
             self._cond.notify_all()
+
+
+def _cues_getter(self: TranslationJob) -> list[dict]:
+    self._ensure_content()
+    assert self._cues is not None
+    return self._cues
+
+
+def _cues_setter(self: TranslationJob, value: list[dict]) -> None:
+    self._cues = value
+
+
+def _source_entries_getter(self: TranslationJob) -> list[dict]:
+    self._ensure_content()
+    assert self._source_entries is not None
+    return self._source_entries
+
+
+def _source_entries_setter(self: TranslationJob, value: list[dict]) -> None:
+    self._source_entries = value
+
+
+# dataclass 的 InitVar 同名屬性不能在類別內直接定義 property，改在類別建立後掛上。
+TranslationJob.cues = property(_cues_getter, _cues_setter)  # type: ignore[assignment,misc]
+TranslationJob.source_entries = property(  # type: ignore[assignment,misc]
+    _source_entries_getter, _source_entries_setter
+)
 
 
 class JobManager:
@@ -296,7 +372,7 @@ class JobManager:
             if j.source_label.strip() == target
             and (
                 j.status == "running"
-                or (j.status == "done" and len(j.cues) > 0)
+                or (j.status == "done" and j.cue_count > 0)
                 or j.can_resume
             )
         ]
@@ -320,7 +396,7 @@ class JobManager:
                 continue
             if not (
                 j.status == "running"
-                or (j.status == "done" and len(j.cues) > 0)
+                or (j.status == "done" and j.cue_count > 0)
                 or j.can_resume
             ):
                 continue
@@ -342,8 +418,8 @@ class JobManager:
         # 優先順序：已完成（有字幕）> 正在執行中 > 已翻譯句數最多 > 最新建立
         matches.sort(
             key=lambda j: (
-                2 if (j.status == "done" and len(j.cues) > 0) else (1 if j.status == "running" else 0),
-                len(j.cues),
+                2 if (j.status == "done" and j.cue_count > 0) else (1 if j.status == "running" else 0),
+                j.cue_count,
                 j.created_at,
             ),
             reverse=True,
@@ -622,11 +698,21 @@ class JobManager:
                 ):
                     await job._cond.wait()
 
+    def _load_job_content(self, job: TranslationJob) -> tuple[list[dict], list[dict]]:
+        """延遲載入：第一次存取歷史任務的字幕時才從 SQLite 讀取原文與雙語字幕。"""
+        if not self._db:
+            return [], []
+        try:
+            return self._db.load_job_content(job.job_id, total=job.total)
+        except Exception:
+            logger.exception("從 SQLite 載入任務字幕失敗 (%s)", job.job_id)
+            return [], []
+
     def _load_persisted_jobs(self) -> None:
         if not self._db:
             return
         try:
-            records = self._db.load_all_jobs()
+            records = self._db.load_job_index()
         except Exception:
             logger.exception("從 SQLite 載入歷史任務失敗")
             return
@@ -634,12 +720,11 @@ class JobManager:
         for data in records:
             job_id = data["job_id"]
             status = data["status"]
-            cues = data["cues"]
             message = data["message"]
             needs_update = False
             if status == "running":
                 status = "cancelled"
-                message = f"後端曾重啟，已還原先前翻譯的 {len(cues)} 句"
+                message = f"後端曾重啟，已還原先前翻譯的 {data['cue_count']} 句"
                 needs_update = True
 
             job = TranslationJob(
@@ -654,16 +739,17 @@ class JobManager:
                 remote_is_hls=data["remote_is_hls"],
                 source_lang=data["source_lang"],
                 target_lang=data["target_lang"],
-                source_entries=data["source_entries"],
                 status=status,
                 stage=data["stage"],
                 message=message,
                 total=data["total"],
-                cues=cues,
                 error=data["error"],
                 last_position_ms=int(data.get("last_position_ms", 0) or 0),
                 created_at=data["created_at"],
                 updated_at=data["updated_at"],
+                cue_count_hint=data["cue_count"],
+                source_count_hint=data["source_count"],
+                content_loader=self._load_job_content,
             )
             self._jobs[job_id] = job
             if needs_update:
@@ -696,7 +782,8 @@ class JobManager:
                 last_position_ms=job.last_position_ms,
                 created_at=job.created_at,
                 updated_at=job.updated_at,
-                source_entries=job.source_entries,
+                # 尚未載入內容的歷史任務不需重寫原文（資料庫內已有），避免觸發整批載入
+                source_entries=job._source_entries,
             )
         except Exception:
             logger.debug("寫入任務至 SQLite 失敗", exc_info=True)

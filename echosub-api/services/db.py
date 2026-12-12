@@ -385,6 +385,108 @@ class JobDatabase:
                 )
             return results
 
+    def load_job_index(self) -> list[dict[str, Any]]:
+        """啟動用輕量載入：只讀 jobs metadata 與每個任務的句數，不載入字幕與原文內容。"""
+        with self._lock:
+            job_rows = self._conn.execute(
+                "SELECT * FROM jobs ORDER BY created_at ASC"
+            ).fetchall()
+            cue_counts = {
+                r["job_id"]: int(r["n"])
+                for r in self._conn.execute(
+                    "SELECT job_id, COUNT(*) AS n FROM cues GROUP BY job_id"
+                ).fetchall()
+            }
+            source_counts = {
+                r["job_id"]: int(r["n"])
+                for r in self._conn.execute(
+                    "SELECT job_id, COUNT(*) AS n FROM source_entries GROUP BY job_id"
+                ).fetchall()
+            }
+
+        results: list[dict[str, Any]] = []
+        for row in job_rows:
+            job_id = row["job_id"]
+            try:
+                headers = json.loads(row["remote_headers"] or "{}")
+            except json.JSONDecodeError:
+                headers = {}
+            results.append(
+                {
+                    "job_id": job_id,
+                    "kind": row["kind"],
+                    "source_label": row["source_label"],
+                    "file_name": row["file_name"],
+                    "video_url": row["video_url"],
+                    "media_path": row["media_path"],
+                    "remote_stream_url": row["remote_stream_url"],
+                    "remote_headers": headers,
+                    "remote_is_hls": bool(row["remote_is_hls"]),
+                    "source_lang": row["source_lang"],
+                    "target_lang": row["target_lang"],
+                    "status": row["status"],
+                    "stage": row["stage"],
+                    "message": row["message"],
+                    "total": row["total"],
+                    "error": row["error"],
+                    "last_position_ms": int(row["last_position_ms"] or 0),
+                    "created_at": row["created_at"],
+                    "updated_at": row["updated_at"],
+                    "cue_count": cue_counts.get(job_id, 0),
+                    "source_count": source_counts.get(job_id, 0),
+                }
+            )
+        return results
+
+    def load_job_content(
+        self, job_id: str, *, total: int | None = None
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """讀取單一任務的原文段落與雙語字幕，回傳 (source_entries, cues)。"""
+        with self._lock:
+            src_rows = self._conn.execute(
+                """
+                SELECT entry_index, start_ts, end_ts, text
+                FROM source_entries
+                WHERE job_id = ?
+                ORDER BY entry_index ASC
+                """,
+                (job_id,),
+            ).fetchall()
+            cue_rows = self._conn.execute(
+                """
+                SELECT cue_index, start_ms, end_ms, start_ts, end_ts, zh, en
+                FROM cues
+                WHERE job_id = ?
+                ORDER BY cue_index ASC
+                """,
+                (job_id,),
+            ).fetchall()
+
+        cue_total = total or len(cue_rows)
+        cues = [
+            {
+                "index": r["cue_index"],
+                "total": cue_total,
+                "start_ms": r["start_ms"],
+                "end_ms": r["end_ms"],
+                "start": r["start_ts"],
+                "end": r["end_ts"],
+                "zh": r["zh"],
+                "en": r["en"],
+            }
+            for r in cue_rows
+        ]
+        source_entries = [
+            {
+                "index": r["entry_index"],
+                "start": r["start_ts"],
+                "end": r["end_ts"],
+                "text": r["text"],
+            }
+            for r in src_rows
+        ]
+        return source_entries, cues
+
     def list_job_summaries(
         self, *, query: str | None = None, limit: int = 100
     ) -> list[dict[str, Any]]:

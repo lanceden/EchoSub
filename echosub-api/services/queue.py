@@ -109,7 +109,7 @@ class QueueManager:
             if job is not None:
                 copy["job_stage"] = job.stage
                 copy["job_message"] = job.message
-                copy["translated_count"] = len(job.cues)
+                copy["translated_count"] = job.cue_count
                 copy["total"] = job.total
                 if not copy.get("title"):
                     copy["title"] = job.display_name

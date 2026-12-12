@@ -242,3 +242,61 @@ def test_cancelled_event_total_falls_back_to_source_entries(tmp_path: Path):
         assert '"total": 3' in cancelled and '"completed": 1' in cancelled
 
     asyncio.run(scenario())
+
+
+def test_persisted_jobs_load_content_lazily(tmp_path: Path):
+    """啟動只載入 metadata 與句數；第一次存取 cues／source_entries 才讀取內容。"""
+    db_path = tmp_path / "lazy.db"
+    db = JobDatabase(db_path)
+    db.upsert_job(
+        job_id="lazy-1",
+        kind="youtube",
+        source_label="https://youtu.be/lazy",
+        video_url="https://youtu.be/lazy",
+        media_path=None,
+        remote_stream_url=None,
+        remote_headers={},
+        remote_is_hls=False,
+        source_lang="en",
+        target_lang="zh-TW",
+        status="cancelled",
+        stage="cancelled",
+        message="stopped",
+        total=3,
+        error=None,
+        created_at=100.0,
+        updated_at=101.0,
+        source_entries=[
+            {"index": i, "start": "00:00:01,000", "end": "00:00:02,000", "text": f"L{i}"}
+            for i in range(1, 4)
+        ],
+    )
+    db.upsert_cue(
+        "lazy-1",
+        {"index": 1, "start_ms": 1000, "end_ms": 2000, "start": "00:00:01,000",
+         "end": "00:00:02,000", "zh": "一", "en": "L1"},
+        101.0,
+    )
+    db.close()
+
+    manager = JobManager(db_path=db_path)
+    try:
+        job = manager.get_job("lazy-1")
+        assert job is not None
+        # 只讀句數相關屬性、摘要與查找，不應觸發載入
+        assert job.content_loaded is False
+        assert job.cue_count == 1 and job.source_count == 3
+        assert job.can_resume is True
+        assert job.to_summary()["completed"] == 1
+        assert manager.find_latest_by_source("https://youtu.be/lazy") is job
+        assert job.content_loaded is False
+
+        # 第一次存取內容才載入，且 total 會帶進 cue
+        assert [c["en"] for c in job.cues] == ["L1"]
+        assert job.cues[0]["total"] == 3
+        assert len(job.source_entries) == 3
+        assert job.content_loaded is True
+        assert job.cue_count == 1
+    finally:
+        asyncio.run(manager.shutdown())
+

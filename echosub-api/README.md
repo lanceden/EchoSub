@@ -21,6 +21,10 @@ uvicorn main:app --reload --port 8000
 - `SOURCE_LANG` / `TARGET_LANG`：預設來源與目標語言（預設 `en` → `zh-TW`）
 - `CORS_ORIGINS`：允許存取的前端網域，逗號分隔（預設 `http://localhost:3000,http://localhost:3001`）
 
+## 紀錄檔
+
+啟動後 log 除了輸出到終端機，也會寫入使用者資料目錄（`ECHOSUB_DATA_DIR`，Windows 預設 `%APPDATA%\EchoSub`）的 `backend.log`，單檔上限 2 MB、保留 3 份輪替檔。執行 pytest 時不會寫入。
+
 ## API 端點
 
 - `GET /health`：回傳服務狀態、翻譯後端、翻譯模型與 Whisper 模型。

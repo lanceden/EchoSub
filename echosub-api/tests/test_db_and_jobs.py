@@ -214,3 +214,31 @@ def test_url_title_extraction_and_persistence(tmp_path: Path):
         assert reloaded.get_jobs_needing_title() == []
     finally:
         asyncio.run(reloaded.shutdown())
+
+
+def test_cancelled_event_total_falls_back_to_source_entries(tmp_path: Path):
+    """total 未寫入（NULL）時，cancelled 事件的總句數應取原文句數，前端才算得出剩餘句數。"""
+
+    async def scenario():
+        job = TranslationJob(
+            job_id="no-total",
+            kind="youtube",
+            source_label="https://youtu.be/x",
+            status="cancelled",
+            source_entries=[
+                {"index": i, "start": "00:00:01,000", "end": "00:00:02,000", "text": f"L{i}"}
+                for i in range(1, 4)
+            ],
+            cues=[{"index": 1, "zh": "一", "en": "L1"}],
+        )
+        assert job.total is None
+        assert job.effective_total == 3
+        assert job.can_resume is True
+        assert job.to_summary()["total"] == 3
+
+        manager = JobManager(db_path=None)
+        events = [e async for e in manager.stream_events(job, from_index=0)]
+        cancelled = [e for e in events if '"cancelled"' in e][0]
+        assert '"total": 3' in cancelled and '"completed": 1' in cancelled
+
+    asyncio.run(scenario())

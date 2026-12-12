@@ -92,6 +92,27 @@ def _build_subtitle_prompt(
     )
 
 
+def describe_translate_error(exc: Exception) -> str:
+    """把翻譯例外整理成一行簡短原因（HTTP 狀態碼與 API 回傳訊息），供字幕與 log 顯示。"""
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status is not None:
+        detail = ""
+        try:
+            data = response.json()
+            err = data.get("error") if isinstance(data, dict) else None
+            if isinstance(err, dict):
+                detail = str(err.get("message") or "")
+            elif err:
+                detail = str(err)
+        except Exception:
+            detail = (getattr(response, "text", "") or "")[:120]
+        detail = " ".join(detail.split())[:160]
+        return f"HTTP {status}: {detail}" if detail else f"HTTP {status}"
+    message = " ".join(str(exc).split())[:160]
+    return f"{type(exc).__name__}: {message}" if message else type(exc).__name__
+
+
 class TranslatorBackend(ABC):
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -185,9 +206,9 @@ class TranslatorBackend(ABC):
                 kwargs["instruction"] = instruction
             result = await self.translate(text, **kwargs)
             return self.postprocess(result, target_lang)
-        except Exception:
+        except Exception as exc:
             logger.exception("翻譯失敗: %s", text[:80])
-            return f"[翻譯錯誤] {text}"
+            return f"[翻譯錯誤：{describe_translate_error(exc)}] {text}"
 
 
 class LocalTransformersTranslator(TranslatorBackend):
@@ -549,6 +570,15 @@ class AnthropicTranslator(TranslatorBackend):
             await self._client.aclose()
             self._client = None
 
+    async def _post_messages(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """呼叫 Messages API；新版模型（如 Haiku 5.x）已棄用 temperature，遇 400 時自動移除後重試。"""
+        response = await self._client.post("/v1/messages", json=payload)
+        if response.status_code == 400 and "temperature" in payload and "temperature" in response.text:
+            payload = {k: v for k, v in payload.items() if k != "temperature"}
+            response = await self._client.post("/v1/messages", json=payload)
+        response.raise_for_status()
+        return response.json()
+
     async def translate(
         self,
         text: str,
@@ -573,18 +603,15 @@ class AnthropicTranslator(TranslatorBackend):
             instruction=instruction,
         )
 
-        response = await self._client.post(
-            "/v1/messages",
-            json={
+        data = await self._post_messages(
+            {
                 "model": self.settings.anthropic_model,
                 "max_tokens": 512,
                 "temperature": 0.2,
                 "system": "You are a concise, accurate subtitle translator.",
                 "messages": [{"role": "user", "content": prompt}],
-            },
+            }
         )
-        response.raise_for_status()
-        data = response.json()
         blocks = data.get("content", [])
         return "".join(
             block.get("text", "")
@@ -604,18 +631,15 @@ class AnthropicTranslator(TranslatorBackend):
         if self._client is None:
             await self.load()
 
-        response = await self._client.post(
-            "/v1/messages",
-            json={
+        data = await self._post_messages(
+            {
                 "model": self.settings.anthropic_model,
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "system": system_prompt,
                 "messages": [{"role": "user", "content": user_prompt}],
-            },
+            }
         )
-        response.raise_for_status()
-        data = response.json()
         blocks = data.get("content", [])
         raw = "".join(
             block.get("text", "")

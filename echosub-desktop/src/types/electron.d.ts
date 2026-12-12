@@ -61,6 +61,7 @@ export interface EchoSubDesktopAPI {
     apiDir: string | null;
     apiUrl: string;
   }>;
+  openLogFolder: () => Promise<void>;
   openExternal: (url: string) => Promise<void>;
   getPathForFile: (file: File) => string;
   onOpenMediaFile: (callback: (payload: OpenMediaResult) => void) => () => void;

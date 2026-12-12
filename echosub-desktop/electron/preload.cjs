@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("echosubDesktop", {
     ipcRenderer.invoke("fs:readSiblingSrt", mediaFilePath),
   getBackendInfo: () => ipcRenderer.invoke("backend:getInfo"),
   restartBackend: () => ipcRenderer.invoke("backend:restart"),
+  openLogFolder: () => ipcRenderer.invoke("shell:openLogFolder"),
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
   getPathForFile: (file) => {
     try {

@@ -1,6 +1,8 @@
 import asyncio
 from contextlib import asynccontextmanager
 import logging
+from logging.handlers import RotatingFileHandler
+import os
 from pathlib import Path
 import sqlite3
 
@@ -19,6 +21,33 @@ from services.translator import create_translator
 logging.basicConfig(level=logging.INFO)
 for _noisy in ("httpx", "httpx2", "httpcore"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
+
+
+LOG_FILE_NAME = "backend.log"
+
+
+def setup_file_logging(data_dir: Path) -> Path | None:
+    """把後端 log 同步寫入使用者資料目錄的 backend.log（輪替：2 MB × 3 份）。可重複呼叫。"""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    log_path = data_dir / LOG_FILE_NAME
+    root = logging.getLogger()
+    for handler in root.handlers:
+        if getattr(handler, "_echosub_file", False):
+            return log_path
+    try:
+        handler = RotatingFileHandler(
+            log_path, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
+        )
+    except OSError:
+        logging.getLogger(__name__).warning("無法建立 log 檔 %s", log_path, exc_info=True)
+        return None
+    handler._echosub_file = True  # type: ignore[attr-defined]
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    root.addHandler(handler)
+    return log_path
 
 
 def _migrate_legacy_db_if_needed(legacy_db: Path, target_db: Path) -> None:
@@ -49,6 +78,7 @@ async def lifespan(app: FastAPI):
     translator = create_translator(settings)
     base_dir = Path(__file__).resolve().parent
     data_dir = get_data_dir()
+    setup_file_logging(data_dir)
     db_path = data_dir / "echosub.db"
     _migrate_legacy_db_if_needed(base_dir / "echosub.db", db_path)
 

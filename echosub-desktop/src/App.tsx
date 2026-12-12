@@ -1667,6 +1667,18 @@ export default function App() {
                   <span>重啟後端</span>
                 </button>
               )}
+
+              {desktop?.openLogFolder && (
+                <button
+                  type="button"
+                  onClick={() => void desktop.openLogFolder()}
+                  title="開啟 backend.log 所在資料夾（排查翻譯失敗時使用）"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-[#c8cce0] transition hover:bg-white/[0.06] hover:text-white"
+                >
+                  <FileText className="h-4 w-4 text-[#8c92aa]" />
+                  <span>開啟 log 資料夾</span>
+                </button>
+              )}
             </nav>
 
             {/* Recent History List (AGY Projects-style list) */}

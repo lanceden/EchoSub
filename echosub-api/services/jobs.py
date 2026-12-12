@@ -42,6 +42,11 @@ class TranslationJob:
     _task: asyncio.Task | None = field(default=None, repr=False)
 
     @property
+    def effective_total(self) -> int:
+        """總句數：優先用已記錄的 total，缺漏（如中斷時尚未寫入）則以原文句數、最後才以已完成句數推算。"""
+        return self.total or len(self.source_entries) or len(self.cues)
+
+    @property
     def can_resume(self) -> bool:
         return (
             bool(self.source_entries)
@@ -66,7 +71,7 @@ class TranslationJob:
             "status": self.status,
             "stage": self.stage,
             "message": self.message,
-            "total": self.total,
+            "total": self.effective_total if self.total is None and self.source_entries else self.total,
             "completed": len(self.cues),
             "can_resume": self.can_resume,
             "error": self.error,
@@ -588,7 +593,7 @@ class JobManager:
                         "type": "cancelled",
                         "job_id": job.job_id,
                         "message": message,
-                        "total": job.total or len(job.cues),
+                        "total": job.effective_total,
                         "completed": len(job.cues),
                         "can_resume": job.can_resume,
                     }
@@ -600,7 +605,7 @@ class JobManager:
                         "type": "error",
                         "job_id": job.job_id,
                         "message": error or "後端處理失敗",
-                        "total": job.total or len(job.cues),
+                        "total": job.effective_total,
                         "completed": len(job.cues),
                         "can_resume": job.can_resume,
                     }

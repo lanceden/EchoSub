@@ -59,6 +59,30 @@ function pushBackendLog(chunk) {
   }
 }
 
+/** 與後端 config.get_data_dir() 一致：存放 .env、echosub.db 與 backend.log。 */
+function resolveDataDir() {
+  const override = (process.env.ECHOSUB_DATA_DIR || "").trim();
+  if (override) return override;
+  if (process.platform === "win32") return path.join(app.getPath("appData"), "EchoSub");
+  if (process.platform === "darwin") return path.join(app.getPath("home"), "Library", "Application Support", "EchoSub");
+  const xdg = (process.env.XDG_DATA_HOME || "").trim();
+  return path.join(xdg || path.join(app.getPath("home"), ".local", "share"), "echosub");
+}
+
+async function openLogFolder() {
+  const dir = resolveDataDir();
+  const logFile = path.join(dir, "backend.log");
+  if (fs.existsSync(logFile)) {
+    shell.showItemInFolder(logFile);
+    return;
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  const err = await shell.openPath(dir);
+  if (err) {
+    dialog.showErrorBox("無法開啟 log 資料夾", `${dir}\n${err}`);
+  }
+}
+
 function readRuntimeConfig() {
   const candidates = [
     path.join(__dirname, "runtime.json"),
@@ -494,6 +518,10 @@ function registerIpcHandlers() {
     await new Promise((r) => setTimeout(r, 400));
     const res = await ensureBackendRunning();
     return { ...res, apiUrl: API_BASE_URL };
+  });
+
+  ipcMain.handle("shell:openLogFolder", async () => {
+    await openLogFolder();
   });
 
   ipcMain.handle("shell:openExternal", async (_event, url) => {

@@ -499,6 +499,16 @@ class JobDatabase:
             )
             return True
 
+    def checkpoint(self) -> None:
+        """把 WAL 內的資料全部寫回主檔並清空 WAL。
+
+        桌面版關閉時以 taskkill /F 結束後端，SQLite 沒機會在關閉時 checkpoint，
+        所以在啟動階段（尚無任務寫入）做一次，讓單獨複製 echosub.db 也是完整備份。
+        """
+        with self._lock:
+            self._conn.commit()
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     # ---------------------------------------------------------------------------
 
     def upsert_cue(self, job_id: str, cue: dict[str, Any], updated_at: float) -> None:

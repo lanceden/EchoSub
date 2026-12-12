@@ -115,9 +115,11 @@ EchoSub 提供三種使用形態，共用同一套本地 `echosub-api` 後端：
 | **macOS** | `~/Library/Application Support/EchoSub/` |
 | **Linux** | `~/.local/share/echosub/` |
 
-目錄內最重要的兩個檔案（如需換機或手動備份，直接複製這兩個檔案即可）：
+目錄內最重要的兩個檔案：
 - **`.env`**：翻譯引擎選擇、模型名稱與 OpenAI / Claude / Gemini API Key 設定（內含機密金鑰，請妥善保管勿外洩）。
-- **`echosub.db`**：SQLite 資料庫，包含所有翻譯歷史紀錄、已修訂的雙語字幕、上次播放進度與專有名詞詞彙表（備份前建議先關閉 EchoSub，以確保 WAL 暫存資料完整寫回主檔）。
+- **`echosub.db`**：SQLite 資料庫，包含所有翻譯歷史紀錄、已修訂的雙語字幕、上次播放進度與專有名詞詞彙表。同目錄的 **`echosub.db-wal`**、**`echosub.db-shm`** 是 SQLite 執行時的工作檔，WAL 內可能存有尚未寫回主檔的最新資料，**請勿刪除**。
+
+**手動備份或換機**：先關閉 EchoSub，再把 `.env`、`echosub.db`、`echosub.db-wal`、`echosub.db-shm` 一起複製（`-wal`／`-shm` 不存在時略過即可）。後端每次啟動時會把 WAL 寫回主檔，所以剛啟動過一次後，單獨複製 `echosub.db` 也是完整的；但執行中產生的新資料仍可能只在 WAL 內，三個檔案一起複製最保險。還原時同樣三個檔案一起放回，並刪除目錄內原有的 `-wal`／`-shm`，避免新舊混用。
 
 此外，後端的執行紀錄會寫入同一目錄的 **`backend.log`**（超過 2 MB 自動輪替，保留 3 份舊檔），排查翻譯失敗等問題時可查看。桌面版可點左側導覽欄的「**開啟 log 資料夾**」直接開啟。log 不含 API Key，但含有翻譯的原文片語，分享前請自行確認。
 

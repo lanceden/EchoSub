@@ -489,3 +489,25 @@ def test_compact_if_needed_reclaims_space_after_archive(tmp_path: Path):
         assert db.compact_if_needed() is False
     finally:
         db.close()
+
+
+def test_startup_checkpoint_flushes_wal_into_main_file(tmp_path: Path):
+    db_path = tmp_path / "wal.db"
+    db = JobDatabase(db_path)
+    _seed_job(db, "w1", status="cancelled", n_src=50, n_cues=10)
+    wal = db_path.with_name(db_path.name + "-wal")
+    assert wal.exists() and wal.stat().st_size > 0
+    db.checkpoint()
+    assert wal.stat().st_size == 0
+
+    # 連線仍開著（模擬後端執行中）時只複製主檔、不帶 -wal，也是完整資料
+    import shutil
+    copy_path = tmp_path / "copy.db"
+    shutil.copy(db_path, copy_path)
+    db.close()
+    copy = JobDatabase(copy_path)
+    try:
+        src, cues = copy.load_job_content("w1")
+        assert len(src) == 50 and len(cues) == 10
+    finally:
+        copy.close()

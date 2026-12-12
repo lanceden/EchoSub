@@ -267,6 +267,11 @@ class JobManager:
                 self._db.compact_if_needed()
             except Exception:
                 logger.warning("壓縮資料庫失敗", exc_info=True)
+            # 上次關閉多半是強制終止，WAL 可能殘留未寫回主檔的資料；啟動時寫回並清空
+            try:
+                self._db.checkpoint()
+            except Exception:
+                logger.warning("WAL checkpoint 失敗", exc_info=True)
         self._load_persisted_jobs()
 
     def create_job(

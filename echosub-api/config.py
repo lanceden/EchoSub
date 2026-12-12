@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     openai_base_url: str = "http://localhost:11434/v1"
     openai_api_key: str = "ollama"
     openai_model: str = "qwen3:8b"
+    # 對 Qwen3 等推理模型送出 chat_template_kwargs.enable_thinking=false，略過冗長的思考過程以大幅加速翻譯
+    # （適用 vLLM / oMLX / llama.cpp 等；預設關閉，不改變送給其他端點的請求內容）
+    openai_disable_thinking: bool = False
 
     # Anthropic Claude API 設定
     anthropic_base_url: str = "https://api.anthropic.com"

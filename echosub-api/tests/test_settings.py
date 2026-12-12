@@ -104,6 +104,24 @@ def test_settings_unconfigured_then_save_without_auto_download(tmp_path: Path):
         assert update_model_only.json()["settings"]["openai_model"] == "gpt-4.1-mini"
         assert update_model_only.json()["settings"]["openai_api_key_preview"] == "sk-...234"
 
+        # 3b) 關閉思考預設為 false，可開啟，且更新其他欄位時不會被重設
+        assert update_model_only.json()["settings"]["openai_disable_thinking"] is False
+        enable_flag = client.post(
+            "/settings",
+            json={"translator_backend": "openai", "openai_disable_thinking": True},
+        )
+        assert enable_flag.json()["settings"]["openai_disable_thinking"] is True
+        keep_flag = client.post(
+            "/settings",
+            json={"translator_backend": "openai", "openai_model": "gpt-4.1-mini"},
+        )
+        assert keep_flag.json()["settings"]["openai_disable_thinking"] is True
+        reset_flag = client.post(
+            "/settings",
+            json={"translator_backend": "openai", "openai_disable_thinking": False},
+        )
+        assert reset_flag.json()["settings"]["openai_disable_thinking"] is False
+
         # 4) 切換到 anthropic (Claude) 模式並設定 API Key，之後更新模型不應清空 key
         save_claude = client.post(
             "/settings",

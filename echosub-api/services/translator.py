@@ -431,6 +431,12 @@ class OpenAICompatibleTranslator(TranslatorBackend):
     def backend_name(self) -> str:
         return "openai"
 
+    def _extra_request_kwargs(self) -> dict[str, Any]:
+        """依設定附加請求參數：關閉思考時送 chat_template_kwargs.enable_thinking=false。"""
+        if self.settings.openai_disable_thinking:
+            return {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
+        return {}
+
     @property
     def model_name(self) -> str:
         return self.settings.openai_model
@@ -494,7 +500,7 @@ class OpenAICompatibleTranslator(TranslatorBackend):
                     "content": "You are a concise, accurate subtitle translator.",
                 },
                 {"role": "user", "content": prompt},
-            ],
+            ],            **self._extra_request_kwargs(),
         )
         return response.choices[0].message.content or ""
 
@@ -517,7 +523,7 @@ class OpenAICompatibleTranslator(TranslatorBackend):
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
-            ],
+            ],            **self._extra_request_kwargs(),
         )
         raw = response.choices[0].message.content or ""
         return self.clean_output(raw, target_lang, strip_quotes=False)

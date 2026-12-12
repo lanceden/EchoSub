@@ -47,6 +47,7 @@ EchoSub 提供三種使用形態，共用同一套本地 `echosub-api` 後端：
   - **OpenAI**：Base URL 填 `https://api.openai.com/v1`，填入你的 `sk-...` API Key，模型建議 `gpt-4o-mini` 或 `gpt-4.1-mini`。
   - **本機 Ollama**：Base URL 填 `http://localhost:11434/v1`，API Key 填 `ollama`，模型填本機已拉取的模型（如 `qwen3:8b`）。
 - 介面內提供一鍵「快速填入」按鈕，點選後只需貼上 API Key 即可儲存。
+- **關閉模型思考**：使用 Qwen3 等推理模型（例如自架的 vLLM / oMLX / llama.cpp）時，模型會先寫一大段思考過程才輸出譯文，翻字幕會很慢。勾選設定視窗中的「關閉模型思考」後，每句耗時可從十幾秒降到 1 秒內。預設關閉；OpenAI 官方等不支援此參數的端點請保持關閉。
 
 ### 模式 C：Anthropic Claude（`anthropic`）
 - 原生呼叫 Anthropic Messages API（`https://api.anthropic.com/v1/messages`）：

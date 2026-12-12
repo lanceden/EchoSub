@@ -22,6 +22,7 @@ export interface AppSettingsPayload {
   openai_api_key_set: boolean;
   openai_api_key_preview: string;
   openai_model: string;
+  openai_disable_thinking?: boolean;
   anthropic_base_url: string;
   anthropic_api_key_set: boolean;
   anthropic_api_key_preview: string;
@@ -139,6 +140,7 @@ function SettingsModalContent({
   const [openaiApiKey, setOpenaiApiKey] = useState("");
   const [openaiKeyPreview, setOpenaiKeyPreview] = useState("");
   const [openaiModel, setOpenaiModel] = useState("gpt-4o-mini");
+  const [openaiDisableThinking, setOpenaiDisableThinking] = useState(false);
 
   const [anthropicBaseUrl, setAnthropicBaseUrl] = useState(
     "https://api.anthropic.com",
@@ -176,6 +178,7 @@ function SettingsModalContent({
         setOpenaiBaseUrl(data.openai_base_url);
         setOpenaiKeyPreview(data.openai_api_key_preview || "");
         setOpenaiModel(data.openai_model);
+        setOpenaiDisableThinking(Boolean(data.openai_disable_thinking));
         setAnthropicBaseUrl(
           data.anthropic_base_url || "https://api.anthropic.com",
         );
@@ -223,6 +226,7 @@ function SettingsModalContent({
           openai_base_url: openaiBaseUrl.trim(),
           openai_api_key: openaiApiKey.trim() || undefined,
           openai_model: openaiModel.trim(),
+          openai_disable_thinking: openaiDisableThinking,
           anthropic_base_url: anthropicBaseUrl.trim(),
           anthropic_api_key: anthropicApiKey.trim() || undefined,
           anthropic_model: anthropicModel.trim(),
@@ -529,6 +533,21 @@ function SettingsModalContent({
                       />
                     </div>
                   </div>
+
+                  <label className="flex items-start gap-2 text-xs text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={openaiDisableThinking}
+                      onChange={(e) => setOpenaiDisableThinking(e.target.checked)}
+                      className="mt-0.5 rounded border-white/20 bg-zinc-900 accent-teal-500"
+                    />
+                    <span>
+                      關閉模型思考（Qwen3 等推理模型可大幅加速翻譯）
+                      <span className="block text-[11px] text-zinc-500">
+                        送出 enable_thinking=false；適用 vLLM / oMLX / llama.cpp 等端點，官方 OpenAI 等不支援的端點請保持關閉。
+                      </span>
+                    </span>
+                  </label>
                 </div>
               )}
 

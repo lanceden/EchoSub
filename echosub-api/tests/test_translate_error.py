@@ -43,3 +43,14 @@ def test_safe_translate_shows_reason():
     translator = _FailingTranslator(Settings())
     result = asyncio.run(translator.safe_translate("Hello", source_lang="en", target_lang="zh-TW"))
     assert result == "[翻譯錯誤：HTTP 404: model: claude-x] Hello"
+
+
+def test_openai_disable_thinking_sends_extra_body():
+    from services.translator import OpenAICompatibleTranslator
+
+    off = OpenAICompatibleTranslator(Settings(openai_disable_thinking=False))
+    on = OpenAICompatibleTranslator(Settings(openai_disable_thinking=True))
+    assert off._extra_request_kwargs() == {}
+    assert on._extra_request_kwargs() == {
+        "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}
+    }

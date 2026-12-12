@@ -17,6 +17,7 @@ uvicorn main:app --reload --port 8000
 - `TRANSLATOR_BACKEND`：`local`（預設）或 `openai`
 - `LOCAL_MODEL_ID`：本地 Hugging Face 模型 ID，預設 `tencent/HY-MT1.5-1.8B`
 - `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`：`openai` 模式使用的端點與模型（支援 Ollama / LM Studio / OpenAI / Gemini）
+- `OPENAI_DISABLE_THINKING`：預設 `false`。設為 `true` 時，`openai` 模式的請求會附帶 `chat_template_kwargs.enable_thinking=false`，讓 Qwen3 等推理模型略過思考過程（適用 vLLM / oMLX / llama.cpp）
 - `WHISPER_MODEL_ID`：`faster-whisper` 模型名稱，預設 `large-v3-turbo`（首次用到才載入）
 - `SOURCE_LANG` / `TARGET_LANG`：預設來源與目標語言（預設 `en` → `zh-TW`）
 - `CORS_ORIGINS`：允許存取的前端網域，逗號分隔（預設 `http://localhost:3000,http://localhost:3001`）

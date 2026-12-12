@@ -29,6 +29,7 @@ class SettingsUpdateRequest(BaseModel):
     openai_base_url: str | None = None
     openai_api_key: str | None = None
     openai_model: str | None = None
+    openai_disable_thinking: bool | None = None
     anthropic_base_url: str | None = None
     anthropic_api_key: str | None = None
     anthropic_model: str | None = None
@@ -66,6 +67,7 @@ def _serialize_settings(settings: Settings, env_file: Path) -> dict:
         "openai_api_key_set": bool(settings.openai_api_key.strip()),
         "openai_api_key_preview": _mask_api_key(settings.openai_api_key),
         "openai_model": settings.openai_model,
+        "openai_disable_thinking": settings.openai_disable_thinking,
         "anthropic_base_url": settings.anthropic_base_url,
         "anthropic_api_key_set": bool(settings.anthropic_api_key.strip()),
         "anthropic_api_key_preview": _mask_api_key(settings.anthropic_api_key),
@@ -112,6 +114,11 @@ async def update_app_settings(request: Request, body: SettingsUpdateRequest):
         if body.preload_on_startup is not None
         else current.preload_on_startup
     )
+    openai_disable_thinking = (
+        body.openai_disable_thinking
+        if body.openai_disable_thinking is not None
+        else current.openai_disable_thinking
+    )
     auto_summary = (
         body.auto_summary
         if body.auto_summary is not None
@@ -141,6 +148,7 @@ async def update_app_settings(request: Request, body: SettingsUpdateRequest):
         "OPENAI_BASE_URL": openai_base_url,
         "OPENAI_API_KEY": openai_api_key,
         "OPENAI_MODEL": openai_model,
+        "OPENAI_DISABLE_THINKING": "true" if openai_disable_thinking else "false",
         "ANTHROPIC_BASE_URL": anthropic_base_url,
         "ANTHROPIC_API_KEY": anthropic_api_key,
         "ANTHROPIC_MODEL": anthropic_model,

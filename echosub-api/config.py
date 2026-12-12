@@ -72,12 +72,12 @@ class Settings(BaseSettings):
     # Anthropic Claude API 設定
     anthropic_base_url: str = "https://api.anthropic.com"
     anthropic_api_key: str = ""
-    anthropic_model: str = "claude-haiku-4-5"
+    anthropic_model: str = "claude-haiku-5-5"
 
     # Google Gemini API 設定（透過 Google 官方 OpenAI 相容端點）
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-4-hydrogen"
 
     # Whisper 本地語音辨識設定（faster-whisper，第一次用到才延遲載入）
     whisper_model_id: str = "large-v3-turbo"

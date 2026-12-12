@@ -181,23 +181,23 @@ export default function ManualModal({
                   <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-1">
                     <h4 className="font-semibold text-white">2. OpenAI / Ollama / Gemini（openai）</h4>
                     <p>
-                      支援 OpenAI 官方 API（<code className="text-teal-300">https://api.openai.com/v1</code>，如 <code className="text-teal-300">gpt-4o-mini</code> / <code className="text-teal-300">gpt-4.1-mini</code>）、本機 Ollama（<code className="text-teal-300">http://localhost:11434/v1</code>）與 Google Gemini OpenAI 相容端點。
+                      支援本機 Ollama（<code className="text-teal-300">http://localhost:11434/v1</code>，實測推薦 <code className="text-teal-300">ali6parmak/hy-mt1.5:1.8b</code> 或 <code className="text-teal-300">qwen3:8b</code>）、OpenAI 官方 API（<code className="text-teal-300">https://api.openai.com/v1</code>，如 <code className="text-teal-300">gpt-4.1-mini</code> / <code className="text-teal-300">gpt-6.1-terra</code>）與 Google Gemini OpenAI 相容端點，並可即時查詢可用模型下拉選單。
                     </p>
                   </div>
                   <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-1">
                     <h4 className="font-semibold text-white">3. Anthropic Claude（anthropic）</h4>
                     <p>
                       原生支援 Claude Messages API，只需輸入 <code className="text-teal-300">sk-ant-...</code> API Key，即可選用{" "}
-                      <code className="text-teal-300">claude-haiku-4-5</code>（快速經濟）或{" "}
-                      <code className="text-teal-300">claude-sonnet-4-5</code>（翻譯細膩）。
+                      <code className="text-teal-300">claude-haiku-5-5</code>（快速經濟）或{" "}
+                      <code className="text-teal-300">claude-sonnet-5-5</code>（翻譯細膩），並可即時查詢 API 模型清單。
                     </p>
                   </div>
                   <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-1">
                     <h4 className="font-semibold text-white">4. Google Gemini（gemini）</h4>
                     <p>
                       獨立保存 Gemini API Key（<code className="text-teal-300">AIza...</code>），支援{" "}
-                      <code className="text-teal-300">gemini-2.5-flash</code> 與{" "}
-                      <code className="text-teal-300">gemini-2.5-pro</code>，與 OpenAI / Claude 金鑰互不覆蓋。
+                      <code className="text-teal-300">gemini-4-hydrogen</code> 與{" "}
+                      <code className="text-teal-300">gemini-4-carbon</code>（並可即時查詢模型清單），與 OpenAI / Claude 金鑰互不覆蓋。
                     </p>
                   </div>
                 </div>

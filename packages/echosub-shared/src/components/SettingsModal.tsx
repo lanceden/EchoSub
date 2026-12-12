@@ -7,6 +7,7 @@ import {
   Cpu,
   HardDriveDownload,
   Loader2,
+  RefreshCw,
   Settings,
   Sparkles,
   X,
@@ -80,43 +81,136 @@ const OPENAI_API_PRESETS = [
     label: "OpenAI",
     baseUrl: "https://api.openai.com/v1",
     apiKey: "",
-    model: "gpt-4o-mini",
+    model: "gpt-4.1-mini",
+    matchModel: false,
   },
   {
-    label: "本機 Ollama",
+    label: "本機 Ollama（HY-MT 1.8B）",
+    baseUrl: "http://localhost:11434/v1",
+    apiKey: "ollama",
+    model: "ali6parmak/hy-mt1.5:1.8b",
+    matchModel: true,
+  },
+  {
+    label: "本機 Ollama（Qwen3 8B）",
     baseUrl: "http://localhost:11434/v1",
     apiKey: "ollama",
     model: "qwen3:8b",
-  },
-  {
-    label: "Google Gemini",
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
-    apiKey: "",
-    model: "gemini-2.5-flash",
+    matchModel: true,
   },
 ];
 
 const CLAUDE_MODEL_PRESETS = [
   {
-    id: "claude-haiku-4-5",
-    label: "Claude Haiku 4.5（快速經濟）",
+    id: "claude-haiku-5-5",
+    label: "Claude Haiku 5.5（快速經濟）",
   },
   {
-    id: "claude-sonnet-4-5",
-    label: "Claude Sonnet 4.5（細膩翻譯）",
+    id: "claude-sonnet-5-5",
+    label: "Claude Sonnet 5.5（細膩翻譯）",
   },
 ];
 
 const GEMINI_MODEL_PRESETS = [
   {
-    id: "gemini-2.5-flash",
-    label: "Gemini 2.5 Flash（推薦）",
+    id: "gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen（推薦）",
   },
   {
-    id: "gemini-2.5-pro",
-    label: "Gemini 2.5 Pro（高品質）",
+    id: "gemini-4-carbon",
+    label: "Gemini 4 Carbon（旗艦推理）",
   },
 ];
+
+interface ProviderModelOption {
+  id: string;
+  label: string;
+}
+
+interface ModelSelectorFieldProps {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  models: ProviderModelOption[];
+  loading: boolean;
+  error: string | null;
+  onRefresh: () => void;
+}
+
+function ModelSelectorField({
+  label,
+  value,
+  onChange,
+  placeholder,
+  models,
+  loading,
+  error,
+  onRefresh,
+}: ModelSelectorFieldProps) {
+  const [manualInput, setManualInput] = useState(false);
+  const showDropdown = !manualInput && models.length > 0;
+  const hasCurrentInList = models.some((m) => m.id === value);
+
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label className="whitespace-nowrap text-xs font-medium text-zinc-200">
+          {label}
+        </label>
+        <div className="flex shrink-0 items-center gap-2.5">
+          {models.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setManualInput((prev) => !prev)}
+              className="whitespace-nowrap text-[11px] text-zinc-400 underline-offset-2 hover:text-zinc-200 hover:underline"
+            >
+              {manualInput ? "改用下拉選單" : "手動輸入"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={loading}
+            title="向 API 端點重新查詢支援的模型清單"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-teal-300 transition hover:text-teal-200 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+            {loading ? "查詢中…" : "查詢可用模型"}
+          </button>
+        </div>
+      </div>
+
+      {showDropdown ? (
+        <select
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-full rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs text-white outline-none focus:border-teal-400/60"
+        >
+          {!hasCurrentInList && value && (
+            <option value={value}>{value}（目前設定）</option>
+          )}
+          {models.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input
+          type="text"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          required
+          placeholder={placeholder}
+          className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-teal-400/60"
+        />
+      )}
+
+      {error && <p className="text-[11px] text-amber-300/90">{error}</p>}
+    </div>
+  );
+}
 
 export default function SettingsModal(props: SettingsModalProps) {
   if (!props.open) return null;
@@ -139,7 +233,7 @@ function SettingsModalContent({
   const [openaiBaseUrl, setOpenaiBaseUrl] = useState("https://api.openai.com/v1");
   const [openaiApiKey, setOpenaiApiKey] = useState("");
   const [openaiKeyPreview, setOpenaiKeyPreview] = useState("");
-  const [openaiModel, setOpenaiModel] = useState("gpt-4o-mini");
+  const [openaiModel, setOpenaiModel] = useState("gpt-4.1-mini");
   const [openaiDisableThinking, setOpenaiDisableThinking] = useState(false);
 
   const [anthropicBaseUrl, setAnthropicBaseUrl] = useState(
@@ -147,14 +241,37 @@ function SettingsModalContent({
   );
   const [anthropicApiKey, setAnthropicApiKey] = useState("");
   const [anthropicKeyPreview, setAnthropicKeyPreview] = useState("");
-  const [anthropicModel, setAnthropicModel] = useState("claude-haiku-4-5");
+  const [anthropicModel, setAnthropicModel] = useState("claude-haiku-5-5");
 
   const [geminiBaseUrl, setGeminiBaseUrl] = useState(
     "https://generativelanguage.googleapis.com/v1beta/openai/",
   );
   const [geminiApiKey, setGeminiApiKey] = useState("");
   const [geminiKeyPreview, setGeminiKeyPreview] = useState("");
-  const [geminiModel, setGeminiModel] = useState("gemini-2.5-flash");
+  const [geminiModel, setGeminiModel] = useState("gemini-4-hydrogen");
+
+  type CloudBackend = "openai" | "anthropic" | "gemini";
+  const [providerModels, setProviderModels] = useState<
+    Record<CloudBackend, ProviderModelOption[]>
+  >({
+    openai: [],
+    anthropic: [],
+    gemini: [],
+  });
+  const [modelsLoading, setModelsLoading] = useState<
+    Record<CloudBackend, boolean>
+  >({
+    openai: false,
+    anthropic: false,
+    gemini: false,
+  });
+  const [modelsError, setModelsError] = useState<
+    Record<CloudBackend, string | null>
+  >({
+    openai: null,
+    anthropic: null,
+    gemini: null,
+  });
 
   const [whisperModelId, setWhisperModelId] = useState("large-v3-turbo");
   const [sourceLang, setSourceLang] = useState("en");
@@ -183,13 +300,13 @@ function SettingsModalContent({
           data.anthropic_base_url || "https://api.anthropic.com",
         );
         setAnthropicKeyPreview(data.anthropic_api_key_preview || "");
-        setAnthropicModel(data.anthropic_model || "claude-haiku-4-5");
+        setAnthropicModel(data.anthropic_model || "claude-haiku-5-5");
         setGeminiBaseUrl(
           data.gemini_base_url ||
             "https://generativelanguage.googleapis.com/v1beta/openai/",
         );
         setGeminiKeyPreview(data.gemini_api_key_preview || "");
-        setGeminiModel(data.gemini_model || "gemini-2.5-flash");
+        setGeminiModel(data.gemini_model || "gemini-4-hydrogen");
         setWhisperModelId(data.whisper_model_id);
         setSourceLang(data.source_lang);
         setTargetLang(data.target_lang);
@@ -210,6 +327,94 @@ function SettingsModalContent({
       cancelled = true;
     };
   }, [apiBaseUrl]);
+
+  const fetchProviderModels = async (
+    target: CloudBackend,
+    overrides?: { baseUrl?: string; apiKey?: string },
+  ) => {
+    setModelsLoading((prev) => ({ ...prev, [target]: true }));
+    setModelsError((prev) => ({ ...prev, [target]: null }));
+    try {
+      const payload =
+        target === "anthropic"
+          ? {
+              backend: "anthropic",
+              base_url:
+                (overrides?.baseUrl ?? anthropicBaseUrl).trim() || undefined,
+              api_key:
+                (overrides?.apiKey ?? anthropicApiKey).trim() || undefined,
+            }
+          : target === "gemini"
+            ? {
+                backend: "gemini",
+                base_url:
+                  (overrides?.baseUrl ?? geminiBaseUrl).trim() || undefined,
+                api_key:
+                  (overrides?.apiKey ?? geminiApiKey).trim() || undefined,
+              }
+            : {
+                backend: "openai",
+                base_url:
+                  (overrides?.baseUrl ?? openaiBaseUrl).trim() || undefined,
+                api_key:
+                  (overrides?.apiKey ?? openaiApiKey).trim() || undefined,
+              };
+
+      const res = await fetch(`${apiBaseUrl}/settings/models`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        let message = `HTTP ${res.status}`;
+        try {
+          const errJson = (await res.json()) as { detail?: string };
+          if (errJson?.detail) message = errJson.detail;
+        } catch {
+          // ignore non-json
+        }
+        throw new Error(message);
+      }
+      const data = (await res.json()) as { models?: ProviderModelOption[] };
+      const list = Array.isArray(data.models) ? data.models : [];
+      setProviderModels((prev) => ({ ...prev, [target]: list }));
+      if (list.length === 0) {
+        setModelsError((prev) => ({
+          ...prev,
+          [target]: "端點未回傳任何模型，可手動輸入模型名稱",
+        }));
+      }
+    } catch (err) {
+      setModelsError((prev) => ({
+        ...prev,
+        [target]: err instanceof Error ? err.message : "查詢模型清單失敗",
+      }));
+    } finally {
+      setModelsLoading((prev) => ({ ...prev, [target]: false }));
+    }
+  };
+
+  useEffect(() => {
+    if (!open || loading || backend === "local") return;
+    if (providerModels[backend].length > 0) return;
+
+    const canAutoFetch =
+      backend === "openai"
+        ? Boolean(
+            openaiApiKey.trim() ||
+              openaiKeyPreview ||
+              /localhost|127\.0\.0\.1|ollama/i.test(openaiBaseUrl),
+          )
+        : backend === "anthropic"
+          ? Boolean(anthropicApiKey.trim() || anthropicKeyPreview)
+          : Boolean(geminiApiKey.trim() || geminiKeyPreview);
+
+    if (canAutoFetch) {
+      void fetchProviderModels(backend);
+    }
+    // 僅在開啟視窗或切換後端時自動查詢一次，避免輸入過程重複請求
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, loading, backend]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -400,7 +605,7 @@ function SettingsModalContent({
                     )}
                   </div>
                   <p className="text-[11px] text-zinc-400">
-                    Google Gemini API（2.5 Flash / 2.5 Pro）
+                    Google Gemini API（Hydrogen / Carbon）
                   </p>
                 </button>
               </div>
@@ -471,51 +676,60 @@ function SettingsModalContent({
                     <span className="text-[11px] text-zinc-400 mr-1">
                       快速填入：
                     </span>
-                    {OPENAI_API_PRESETS.map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => {
-                          setOpenaiBaseUrl(preset.baseUrl);
-                          setOpenaiModel(preset.model);
-                          if (preset.apiKey) setOpenaiApiKey(preset.apiKey);
-                        }}
-                        className="rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 transition hover:border-teal-400/50 hover:text-white"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
+                    {OPENAI_API_PRESETS.map((preset) => {
+                      const normalizedBase = openaiBaseUrl
+                        .trim()
+                        .replace(/\/+$/, "");
+                      const presetBase = preset.baseUrl.replace(/\/+$/, "");
+                      const isActive =
+                        normalizedBase === presetBase &&
+                        (!preset.matchModel ||
+                          openaiModel.trim() === preset.model);
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setOpenaiBaseUrl(preset.baseUrl);
+                            setOpenaiModel(preset.model);
+                            if (preset.apiKey) setOpenaiApiKey(preset.apiKey);
+                            setProviderModels((prev) => ({
+                              ...prev,
+                              openai: [],
+                            }));
+                            setModelsError((prev) => ({
+                              ...prev,
+                              openai: null,
+                            }));
+                            void fetchProviderModels("openai", {
+                              baseUrl: preset.baseUrl,
+                              apiKey: preset.apiKey || undefined,
+                            });
+                          }}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] transition ${
+                            isActive
+                              ? "border-teal-400/60 bg-teal-500/20 text-teal-200"
+                              : "border-white/10 bg-zinc-900 text-zinc-300 hover:border-teal-400/50 hover:text-white"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-zinc-200">
-                      OpenAI / 相容 API Base URL
-                    </label>
-                    <input
-                      type="url"
-                      value={openaiBaseUrl}
-                      onChange={(e) => setOpenaiBaseUrl(e.target.value)}
-                      required
-                      placeholder="https://api.openai.com/v1"
-                      className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-teal-400/60"
-                    />
-                  </div>
+                  <ModelSelectorField
+                    label="模型名稱（Model）"
+                    value={openaiModel}
+                    onChange={setOpenaiModel}
+                    placeholder="ali6parmak/hy-mt1.5:1.8b / qwen3:8b"
+                    models={providerModels.openai}
+                    loading={modelsLoading.openai}
+                    error={modelsError.openai}
+                    onRefresh={() => void fetchProviderModels("openai")}
+                  />
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <label className="text-xs font-medium text-zinc-200">
-                        模型名稱（Model）
-                      </label>
-                      <input
-                        type="text"
-                        value={openaiModel}
-                        onChange={(e) => setOpenaiModel(e.target.value)}
-                        required
-                        placeholder="gpt-4o-mini / qwen3:8b"
-                        className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-teal-400/60"
-                      />
-                    </div>
-
                     <div className="space-y-1">
                       <label className="text-xs font-medium text-zinc-200">
                         OpenAI API Key
@@ -529,6 +743,26 @@ function SettingsModalContent({
                             ? `已設定（${openaiKeyPreview}），留空維持不變`
                             : "sk-...（Ollama 可填 ollama）"
                         }
+                        className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-teal-400/60"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-zinc-200">
+                        OpenAI / 相容 API Base URL
+                      </label>
+                      <input
+                        type="url"
+                        value={openaiBaseUrl}
+                        onChange={(e) => {
+                          setOpenaiBaseUrl(e.target.value);
+                          setProviderModels((prev) => ({
+                            ...prev,
+                            openai: [],
+                          }));
+                        }}
+                        required
+                        placeholder="https://api.openai.com/v1"
                         className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-teal-400/60"
                       />
                     </div>
@@ -573,6 +807,17 @@ function SettingsModalContent({
                     ))}
                   </div>
 
+                  <ModelSelectorField
+                    label="Claude 模型名稱（Model）"
+                    value={anthropicModel}
+                    onChange={setAnthropicModel}
+                    placeholder="claude-haiku-5-5"
+                    models={providerModels.anthropic}
+                    loading={modelsLoading.anthropic}
+                    error={modelsError.anthropic}
+                    onRefresh={() => void fetchProviderModels("anthropic")}
+                  />
+
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
                       <label className="text-xs font-medium text-zinc-200">
@@ -593,31 +838,23 @@ function SettingsModalContent({
 
                     <div className="space-y-1">
                       <label className="text-xs font-medium text-zinc-200">
-                        Claude 模型名稱（Model）
+                        Anthropic API Base URL
                       </label>
                       <input
-                        type="text"
-                        value={anthropicModel}
-                        onChange={(e) => setAnthropicModel(e.target.value)}
+                        type="url"
+                        value={anthropicBaseUrl}
+                        onChange={(e) => {
+                          setAnthropicBaseUrl(e.target.value);
+                          setProviderModels((prev) => ({
+                            ...prev,
+                            anthropic: [],
+                          }));
+                        }}
                         required
-                        placeholder="claude-haiku-4-5"
+                        placeholder="https://api.anthropic.com"
                         className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-teal-400/60"
                       />
                     </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-zinc-200">
-                      Anthropic API Base URL
-                    </label>
-                    <input
-                      type="url"
-                      value={anthropicBaseUrl}
-                      onChange={(e) => setAnthropicBaseUrl(e.target.value)}
-                      required
-                      placeholder="https://api.anthropic.com"
-                      className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-teal-400/60"
-                    />
                   </div>
                 </div>
               )}
@@ -644,6 +881,17 @@ function SettingsModalContent({
                     ))}
                   </div>
 
+                  <ModelSelectorField
+                    label="Gemini 模型名稱（Model）"
+                    value={geminiModel}
+                    onChange={setGeminiModel}
+                    placeholder="gemini-4-hydrogen"
+                    models={providerModels.gemini}
+                    loading={modelsLoading.gemini}
+                    error={modelsError.gemini}
+                    onRefresh={() => void fetchProviderModels("gemini")}
+                  />
+
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
                       <label className="text-xs font-medium text-zinc-200">
@@ -664,31 +912,23 @@ function SettingsModalContent({
 
                     <div className="space-y-1">
                       <label className="text-xs font-medium text-zinc-200">
-                        Gemini 模型名稱（Model）
+                        Gemini API Base URL
                       </label>
                       <input
-                        type="text"
-                        value={geminiModel}
-                        onChange={(e) => setGeminiModel(e.target.value)}
+                        type="url"
+                        value={geminiBaseUrl}
+                        onChange={(e) => {
+                          setGeminiBaseUrl(e.target.value);
+                          setProviderModels((prev) => ({
+                            ...prev,
+                            gemini: [],
+                          }));
+                        }}
                         required
-                        placeholder="gemini-2.5-flash"
+                        placeholder="https://generativelanguage.googleapis.com/v1beta/openai/"
                         className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-teal-400/60"
                       />
                     </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-zinc-200">
-                      Gemini API Base URL
-                    </label>
-                    <input
-                      type="url"
-                      value={geminiBaseUrl}
-                      onChange={(e) => setGeminiBaseUrl(e.target.value)}
-                      required
-                      placeholder="https://generativelanguage.googleapis.com/v1beta/openai/"
-                      className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-teal-400/60"
-                    />
                   </div>
                 </div>
               )}

@@ -10,12 +10,12 @@ import {
 import ReactPlayer from "react-player";
 import { Minimize2 } from "lucide-react";
 import {
+  DraggableSubtitlesOverlay,
   formatDisplayTime,
   type SubtitleCue,
   type SubtitleDisplayMode,
   type SubtitleFontScale,
-} from "@/lib/subtitles";
-import DraggableSubtitlesOverlay from "./DraggableSubtitlesOverlay";
+} from "@echosub/shared";
 
 export interface AbLoopRange {
   startMs: number;

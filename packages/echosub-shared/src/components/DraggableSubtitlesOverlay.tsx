@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   SubtitleDisplayMode,
   SubtitleFontScale,
-} from "@/lib/subtitles";
+} from "../lib/subtitles";
 
 interface Props {
   zh?: string;

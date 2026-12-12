@@ -19,6 +19,8 @@ export const GITHUB_MANUAL_URL =
 interface ManualModalProps {
   open: boolean;
   onClose: () => void;
+  onOpenExternal?: (url: string) => void;
+  variant?: "desktop" | "web";
 }
 
 type ManualSectionId =
@@ -44,11 +46,25 @@ const SECTIONS: {
   { id: "faq", label: "常見問題", icon: HelpCircle },
 ];
 
-export default function ManualModal({ open, onClose }: ManualModalProps) {
+export default function ManualModal({
+  open,
+  onClose,
+  onOpenExternal,
+  variant = "web",
+}: ManualModalProps) {
+  const isDesktop = variant === "desktop";
   const [activeSection, setActiveSection] =
     useState<ManualSectionId>("quickstart");
 
   if (!open) return null;
+
+  const handleOpenGithub = () => {
+    if (onOpenExternal) {
+      onOpenExternal(GITHUB_MANUAL_URL);
+    } else {
+      window.open(GITHUB_MANUAL_URL, "_blank", "noopener,noreferrer");
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
@@ -70,15 +86,14 @@ export default function ManualModal({ open, onClose }: ManualModalProps) {
           </div>
 
           <div className="flex items-center gap-2">
-            <a
-              href={GITHUB_MANUAL_URL}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
+              onClick={handleOpenGithub}
               className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-teal-400/40 hover:bg-white/10"
             >
               <ExternalLink className="h-3.5 w-3.5 text-teal-400" />
               在 GitHub 開啟完整手冊
-            </a>
+            </button>
             <button
               type="button"
               onClick={onClose}
@@ -127,7 +142,10 @@ export default function ManualModal({ open, onClose }: ManualModalProps) {
                     <strong>OpenAI</strong>、<strong>Anthropic Claude</strong>、<strong>Ollama</strong>、<strong>Gemini</strong> API。
                   </li>
                   <li>
-                    <strong>匯入影片</strong>：貼上 YouTube / Bilibili / ok.ru 網址，或直接選擇本地影片與 `.srt` 字幕檔。
+                    <strong>匯入影片</strong>：
+                    {isDesktop
+                      ? "貼上 YouTube / Bilibili / ok.ru 網址，或直接選擇／拖曳本地影片與 `.srt` 字幕檔。"
+                      : "貼上 YouTube / Bilibili / ok.ru 網址，或直接選擇本地影片與 `.srt` 字幕檔。"}
                   </li>
                   <li>
                     <strong>即時觀看與互動</strong>：字幕會逐句串流顯示於影片與右側逐字稿；點擊任何一句可立即跳轉時間軸，最後也能一鍵匯出 `.srt`。
@@ -199,7 +217,10 @@ export default function ManualModal({ open, onClose }: ManualModalProps) {
                     <strong className="text-white">線上影片網址</strong>：貼上 YouTube、ok.ru、Bilibili、Vimeo 等連結，優先抓取現成字幕；若影片無字幕，會自動啟動本地 Whisper 進行語音辨識。
                   </li>
                   <li>
-                    <strong className="text-white">本地影片 / 音檔（Whisper）</strong>：支援 `.mp4`、`.mkv`、`.webm`、`.mov`、`.mp3`、`.wav` 等格式。若需要免上傳直連磁碟與 `.mkv` 自動轉碼，推薦使用 Electron 桌面版。
+                    <strong className="text-white">本地影片 / 音檔（Whisper）</strong>：支援 `.mp4`、`.mkv`、`.webm`、`.mov`、`.mp3`、`.wav` 等格式。
+                    {isDesktop
+                      ? <>桌面版支援<strong>全視窗直接拖放</strong>、磁碟直連免上傳，並會自動偵測同目錄同名 `.srt` 檔；遇到不支援的 `.mkv` / HEVC 編碼時會自動啟用 FFmpeg 相容串流。</>
+                      : "若需要免上傳直連磁碟與 `.mkv` 自動轉碼，推薦使用 Electron 桌面版。"}
                   </li>
                   <li>
                     <strong className="text-white">上傳 SRT / VTT</strong>：直接匯入既有字幕檔進行預覽或即時串流翻譯成雙語字幕。
@@ -230,7 +251,7 @@ export default function ManualModal({ open, onClose }: ManualModalProps) {
                     <strong className="text-white">雙語逐字稿、單句編輯與詞彙表</strong>：可搜尋關鍵字、雙擊任一句手動編修譯文、一鍵 AI 重翻單句，並透過右上角「詞彙表」管理專有名詞對照。
                   </li>
                   <li>
-                    <strong className="text-white">匯出 SRT</strong>：點擊「匯出 SRT」可下載標準雙語 `.srt` 檔。
+                    <strong className="text-white">匯出 SRT</strong>：點擊「匯出 SRT」可下載標準雙語 `.srt` 檔{isDesktop ? "（桌面版可原生另存於影片同目錄）" : ""}。
                   </li>
                 </ul>
               </>
@@ -249,7 +270,7 @@ export default function ManualModal({ open, onClose }: ManualModalProps) {
                     <strong className="text-white">斷點續譯</strong>：長片翻譯中途可按「停止任務」，之後按「繼續翻譯」或重新提交相同影片，系統會從上次完成的句數接著翻，不重跑 Whisper 也不重翻已完成句子。
                   </li>
                   <li>
-                    <strong className="text-white">歷史紀錄抽屜（桌面版）</strong>：桌面版提供完整歷史紀錄清單，支援搜尋、查看上次播放進度、重新載入與刪除紀錄。
+                    <strong className="text-white">歷史紀錄抽屜（桌面版）</strong>：可搜尋過往任務、查看上次播放進度、一鍵載入影片與雙語字幕，或移除舊紀錄（不會刪除本機原始影片）。
                   </li>
                 </ul>
 
@@ -312,7 +333,7 @@ export default function ManualModal({ open, onClose }: ManualModalProps) {
                   <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-1">
                     <h4 className="font-semibold text-white">顯示「後端未連線」或「Demo 模式」？</h4>
                     <p>
-                      請確認本機 <code className="text-teal-300">echosub-api</code> 已啟動（根目錄執行 <code className="text-teal-300">pnpm all</code> 或 <code className="text-teal-300">pnpm backend</code>）。
+                      請確認本機 <code className="text-teal-300">echosub-api</code> 已啟動（根目錄執行 <code className="text-teal-300">pnpm all</code> 或 <code className="text-teal-300">pnpm backend</code>）；桌面版可點擊頂部「重啟後端」。
                     </p>
                   </div>
                   <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-1">

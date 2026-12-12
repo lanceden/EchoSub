@@ -12,9 +12,10 @@
     "desktop:zip": "pnpm --filter echosub-desktop pack:zip",
     "ui:dev": "pnpm --filter echosub-ui dev",
     "verify:hygiene": "node scripts/repo-hygiene.mjs",
+    "verify:shared": "pnpm --filter @echosub/shared typecheck",
     "verify:desktop": "pnpm --filter echosub-desktop typecheck && pnpm --filter echosub-desktop build:renderer",
     "verify:ui": "pnpm --filter echosub-ui typecheck && pnpm --filter echosub-ui lint",
     "verify:api": "node scripts/verify-api.mjs",
-    "verify": "pnpm verify:hygiene && pnpm verify:desktop && pnpm verify:ui && pnpm verify:api"
+    "verify": "pnpm verify:hygiene && pnpm verify:shared && pnpm verify:desktop && pnpm verify:ui && pnpm verify:api"
   }
 }

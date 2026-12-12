@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 
-import { formatDisplayTime } from "@/lib/subtitles";
+import { formatDisplayTime } from "@echosub/shared";
 
 export interface HistoryJobSummary {
   job_id: string;

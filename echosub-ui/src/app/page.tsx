@@ -31,22 +31,21 @@ import {
   Upload,
 } from "lucide-react";
 import EchoSubPlayer, { type AbLoopRange } from "@/components/EchoSubPlayer";
-import GlossaryModal from "@/components/GlossaryModal";
-import ManualModal from "@/components/ManualModal";
-import SettingsModal, {
-  type SavedHealthSnapshot,
-} from "@/components/SettingsModal";
-import TranscriptSidebar from "@/components/TranscriptSidebar";
 import {
   buildSrtFromCues,
   DEMO_SUBTITLES,
   DEMO_VIDEO_URL,
   formatDisplayTime,
+  GlossaryModal,
+  ManualModal,
   parseSubtitleText,
+  SettingsModal,
+  TranscriptSidebar,
+  type SavedHealthSnapshot,
   type SubtitleCue,
   type SubtitleDisplayMode,
   type SubtitleFontScale,
-} from "@/lib/subtitles";
+} from "@echosub/shared";
 
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -1660,6 +1659,7 @@ export default function Page() {
                 canRetranslate={Boolean(currentJobId && health?.online)}
                 retranslatingCueId={retranslatingCueId}
                 glossaryCount={glossaryCount}
+                emptyHint="貼上 YouTube 網址或上傳影片／字幕檔即可開始。"
                 onSelectCue={handleSelectCue}
                 onUpdateCue={handleUpdateCue}
                 onRetranslateCue={handleRetranslateCue}

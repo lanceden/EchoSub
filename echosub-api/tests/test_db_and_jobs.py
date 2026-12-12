@@ -300,3 +300,162 @@ def test_persisted_jobs_load_content_lazily(tmp_path: Path):
     finally:
         asyncio.run(manager.shutdown())
 
+
+def _seed_job(db: JobDatabase, job_id: str, *, status: str, n_src: int, n_cues: int) -> None:
+    db.upsert_job(
+        job_id=job_id,
+        kind="youtube",
+        source_label=f"https://youtu.be/{job_id}",
+        video_url=f"https://youtu.be/{job_id}",
+        media_path=None,
+        remote_stream_url=None,
+        remote_headers={},
+        remote_is_hls=False,
+        source_lang="en",
+        target_lang="zh-TW",
+        status=status,
+        stage=status,
+        message="",
+        total=n_src,
+        error=None,
+        created_at=100.0,
+        updated_at=101.0,
+        source_entries=[
+            {"index": i, "start": "00:00:01,000", "end": "00:00:02,000", "text": f"L{i}"}
+            for i in range(1, n_src + 1)
+        ],
+    )
+    for i in range(1, n_cues + 1):
+        db.upsert_cue(
+            job_id,
+            {"index": i, "start_ms": i * 1000, "end_ms": i * 1000 + 500,
+             "start": "00:00:01,000", "end": "00:00:02,000", "zh": f"中{i}", "en": f"L{i}"},
+            101.0,
+        )
+
+
+def _row_counts(db: JobDatabase, job_id: str) -> tuple[int, int]:
+    conn = db._conn
+    cues = conn.execute("SELECT COUNT(*) FROM cues WHERE job_id = ?", (job_id,)).fetchone()[0]
+    src = conn.execute(
+        "SELECT COUNT(*) FROM source_entries WHERE job_id = ?", (job_id,)
+    ).fetchone()[0]
+    return cues, src
+
+
+def test_archive_done_job_packs_rows_into_json(tmp_path: Path):
+    db = JobDatabase(tmp_path / "archive.db")
+    try:
+        _seed_job(db, "done-1", status="done", n_src=3, n_cues=3)
+        _seed_job(db, "stop-1", status="cancelled", n_src=3, n_cues=1)
+
+        assert db.archive_job("done-1") is True
+        # 未完成任務需保留逐句資料以便續譯，不可封存
+        assert db.archive_job("stop-1") is False
+        # 重複執行不做事
+        assert db.archive_job("done-1") is False
+
+        assert db.is_archived("done-1") and not db.is_archived("stop-1")
+        assert _row_counts(db, "done-1") == (0, 0)
+        assert _row_counts(db, "stop-1") == (1, 3)
+
+        src, cues = db.load_job_content("done-1", total=3)
+        assert [c["zh"] for c in cues] == ["中1", "中2", "中3"]
+        assert all(c["total"] == 3 for c in cues)
+        assert cues[1]["start_ms"] == 2000
+        assert [s["text"] for s in src] == ["L1", "L2", "L3"]
+
+        # 歷史列表與啟動索引的句數改由封存提供
+        summary = {s["job_id"]: s for s in db.list_job_summaries()}
+        assert summary["done-1"]["completed"] == 3 and summary["done-1"]["total"] == 3
+        assert summary["stop-1"]["completed"] == 1 and summary["stop-1"]["can_resume"] is True
+        index = {d["job_id"]: d for d in db.load_job_index()}
+        assert index["done-1"]["cue_count"] == 3 and index["done-1"]["source_count"] == 3
+
+        # 已封存任務的單句編輯：讀整包、改一句、寫回整包
+        updated = db.update_cue("done-1", 2, zh="改過", updated_at=200.0)
+        assert updated is not None and updated["zh"] == "改過" and updated["en"] == "L2"
+        assert db.update_cue("done-1", 99, zh="x") is None
+        assert [c["zh"] for c in db.load_job_content("done-1")[1]] == ["中1", "改過", "中3"]
+        assert _row_counts(db, "done-1") == (0, 0)
+
+        # 完成任務重寫 metadata（含原文）時不應展開封存
+        db.upsert_job(
+            job_id="done-1", kind="youtube", source_label="https://youtu.be/done-1",
+            video_url=None, media_path=None, remote_stream_url=None, remote_headers={},
+            remote_is_hls=False, source_lang="en", target_lang="zh-TW", status="done",
+            stage="done", message="", total=3, error=None, created_at=100.0, updated_at=300.0,
+            source_entries=src,
+        )
+        assert db.is_archived("done-1") and _row_counts(db, "done-1") == (0, 0)
+
+        # 再寫入逐句字幕時先展開封存回逐句列，資料不遺失
+        db.upsert_cue(
+            "done-1",
+            {"index": 4, "start_ms": 4000, "end_ms": 4500, "zh": "中4", "en": "L4"},
+            400.0,
+        )
+        assert not db.is_archived("done-1")
+        assert _row_counts(db, "done-1") == (4, 3)
+        assert [c["zh"] for c in db.load_job_content("done-1")[1]] == ["中1", "改過", "中3", "中4"]
+
+        # 刪除任務連同封存一起刪除
+        assert db.archive_job("done-1") is True
+        assert db.delete_job("done-1") is True
+        assert db.is_archived("done-1") is False
+    finally:
+        db.close()
+
+
+def test_job_manager_archives_on_done_and_migrates_existing(tmp_path: Path):
+    db_path = tmp_path / "migrate.db"
+    db = JobDatabase(db_path)
+    _seed_job(db, "old-done", status="done", n_src=2, n_cues=2)
+    _seed_job(db, "old-stop", status="cancelled", n_src=2, n_cues=1)
+    db.close()
+
+    async def scenario():
+        # 啟動時把既有已完成任務遷移為封存；未完成的保持逐句
+        manager = JobManager(db_path=db_path)
+        try:
+            assert manager._db is not None
+            assert manager._db.is_archived("old-done")
+            assert not manager._db.is_archived("old-stop")
+            old = manager.get_job("old-done")
+            assert old is not None and old.cue_count == 2 and old.content_loaded is False
+            assert [c["zh"] for c in old.cues] == ["中1", "中2"]
+
+            # 已封存任務透過 JobManager 編輯單句，重啟後仍保留
+            assert manager.update_cue("old-done", 1, zh="新譯") is not None
+
+            # 新任務翻譯完成後自動封存
+            async def runner(job: TranslationJob) -> None:
+                for i in range(1, 3):
+                    await job.add_cue(
+                        {"index": i, "total": 2, "start_ms": i, "end_ms": i + 1,
+                         "start": "a", "end": "b", "zh": f"新{i}", "en": f"N{i}"}
+                    )
+
+            job = manager.create_job(kind="srt", source_label="new.srt", runner=runner)
+            assert job._task is not None
+            await job._task
+            assert job.status == "done"
+            assert manager._db.is_archived(job.job_id)
+            assert _row_counts(manager._db, job.job_id) == (0, 0)
+            new_id = job.job_id
+        finally:
+            await manager.shutdown()
+
+        manager = JobManager(db_path=db_path)
+        try:
+            reloaded = manager.get_job(new_id)
+            assert reloaded is not None and reloaded.cue_count == 2
+            assert [c["zh"] for c in reloaded.cues] == ["新1", "新2"]
+            assert manager.get_job("old-done").cues[0]["zh"] == "新譯"
+            summaries = {s["job_id"]: s for s in manager.list_jobs()}
+            assert summaries[new_id]["completed"] == 2
+        finally:
+            await manager.shutdown()
+
+    asyncio.run(scenario())
+

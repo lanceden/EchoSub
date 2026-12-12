@@ -256,6 +256,12 @@ class JobManager:
         self._db: JobDatabase | None = JobDatabase(resolved_db) if resolved_db else None
         if self._db and self._cache_dir:
             self._db.migrate_from_json_dir(self._cache_dir)
+        if self._db:
+            # 舊資料遷移：既有已完成任務的逐句字幕整包封存為 JSON（可重複執行）
+            try:
+                self._db.archive_done_jobs()
+            except Exception:
+                logger.exception("封存已完成任務失敗")
         self._load_persisted_jobs()
 
     def create_job(
@@ -787,6 +793,13 @@ class JobManager:
             )
         except Exception:
             logger.debug("寫入任務至 SQLite 失敗", exc_info=True)
+            return
+        if job.status == "done":
+            # 翻譯完成：逐句資料整包壓成 JSON 並刪除逐句列（已封存時不做事）
+            try:
+                self._db.archive_job(job.job_id)
+            except Exception:
+                logger.warning("封存已完成任務失敗 (%s)", job.job_id, exc_info=True)
 
     @staticmethod
     def _ndjson(payload: dict) -> str:

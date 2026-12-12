@@ -197,7 +197,7 @@ LOCAL_MODEL_ID=tencent/HY-MT1.5-1.8B
 
 ### 斷點續譯（Resume）機制
 
-- **逐句持久化**：取得原始字幕／Whisper 轉錄段落（`source_entries`）後立即寫入 SQLite，後續每翻完一句就即時寫入 `cues`。
+- **逐句持久化**：取得原始字幕／Whisper 轉錄段落（`source_entries`）後立即寫入 SQLite，後續每翻完一句就即時寫入 `cues`；整份翻譯完成後，逐句資料會整包壓成 JSON 存入 `job_archives` 並刪除逐句列（未完成的任務保留逐句資料以便斷點續譯），歷史紀錄啟動時只載入 metadata 與句數，開啟時才讀取字幕內容。
 - **中斷與重啟恢復**：手動呼叫 `DELETE /jobs/{job_id}` 取消任務、發生錯誤或後端意外重啟時，未完成的任務會轉為 `cancelled`／`error` 並標記 `can_resume: true`，已翻好的句子全部保留。
 - **兩種續譯方式**：
   1. 明確呼叫 `POST /jobs/{job_id}/resume`，後端直接從 `len(cues)` 繼續翻譯並串流後續事件，不重跑 Whisper。

@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 import sqlite3
 import threading
+import time
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,17 @@ class JobDatabase:
                     zh TEXT,
                     en TEXT,
                     PRIMARY KEY (job_id, cue_index),
+                    FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS job_summaries (
+                    job_id TEXT PRIMARY KEY,
+                    summary_md TEXT NOT NULL,
+                    chapters_json TEXT NOT NULL DEFAULT '[]',
+                    backend_name TEXT NOT NULL DEFAULT '',
+                    model_name TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
                     FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
                 );
 
@@ -552,6 +564,82 @@ class JobDatabase:
                 "SELECT 1 FROM jobs WHERE job_id = ?", (job_id,)
             ).fetchone()
             return row is not None
+
+    def get_job_summary(self, job_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT job_id, summary_md, chapters_json, backend_name, model_name, created_at, updated_at
+                FROM job_summaries
+                WHERE job_id = ?
+                """,
+                (job_id,),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            chapters = json.loads(row["chapters_json"] or "[]")
+        except Exception:
+            chapters = []
+        return {
+            "job_id": row["job_id"],
+            "summary_md": row["summary_md"],
+            "chapters": chapters if isinstance(chapters, list) else [],
+            "backend_name": row["backend_name"],
+            "model_name": row["model_name"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def upsert_job_summary(
+        self,
+        *,
+        job_id: str,
+        summary_md: str,
+        chapters: list[dict],
+        backend_name: str,
+        model_name: str,
+    ) -> dict:
+        now = time.time()
+        chapters_json = json.dumps(chapters, ensure_ascii=False)
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT created_at FROM job_summaries WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            created_at = float(existing["created_at"]) if existing else now
+            self._conn.execute(
+                """
+                INSERT INTO job_summaries (
+                    job_id, summary_md, chapters_json, backend_name, model_name, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    summary_md = excluded.summary_md,
+                    chapters_json = excluded.chapters_json,
+                    backend_name = excluded.backend_name,
+                    model_name = excluded.model_name,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    job_id,
+                    summary_md,
+                    chapters_json,
+                    backend_name,
+                    model_name,
+                    created_at,
+                    now,
+                ),
+            )
+            self._conn.commit()
+        return self.get_job_summary(job_id) or {
+            "job_id": job_id,
+            "summary_md": summary_md,
+            "chapters": chapters,
+            "backend_name": backend_name,
+            "model_name": model_name,
+            "created_at": created_at,
+            "updated_at": now,
+        }
 
     def migrate_from_json_dir(self, cache_dir: Path) -> int:
         """自動將舊版 .jobs_cache/*.json 匯入 SQLite（已存在的 job_id 會跳過）。"""

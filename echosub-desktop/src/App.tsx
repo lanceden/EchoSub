@@ -39,6 +39,7 @@ import {
   ManualModal,
   parseSubtitleText,
   SettingsModal,
+  SummaryModal,
   TranscriptSidebar,
   type SavedHealthSnapshot,
   type SubtitleCue,
@@ -170,6 +171,7 @@ export default function App() {
   const [togglePlaySignal, setTogglePlaySignal] = useState(0);
   const [fullscreenSignal, setFullscreenSignal] = useState(0);
   const [glossaryOpen, setGlossaryOpen] = useState(false);
+  const [summaryOpen, setSummaryOpen] = useState(false);
   const [glossaryCount, setGlossaryCount] = useState(0);
   const [retranslatingCueId, setRetranslatingCueId] = useState<number | null>(
     null,
@@ -2163,6 +2165,16 @@ export default function App() {
                       <Download className="h-3.5 w-3.5" />
                       儲存 ASS
                     </button>
+                    <button
+                      type="button"
+                      disabled={cues.length === 0}
+                      onClick={() => setSummaryOpen(true)}
+                      title="生成或檢視 AI 章節大綱與 Markdown 筆記"
+                      className="flex items-center gap-1.5 rounded-lg border border-purple-400/30 bg-purple-500/15 px-3 py-1.5 font-medium text-purple-300 transition hover:bg-purple-500/25 disabled:opacity-40"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      AI 筆記
+                    </button>
                   </div>
                 </div>
               </div>
@@ -2229,6 +2241,40 @@ export default function App() {
           setGlossaryCount(entries.length);
           setProgressText(`已儲存詞彙表（共 ${entries.length} 筆術語）`);
         }}
+      />
+
+      <SummaryModal
+        open={summaryOpen}
+        onClose={() => setSummaryOpen(false)}
+        apiBaseUrl={API_BASE_URL}
+        jobId={currentJobId}
+        jobTitle={selectedMediaName || activeUrl || "EchoSub 影片筆記"}
+        sourceUrl={isLocalMedia ? null : activeUrl}
+        cues={cues}
+        backendType={health?.backend}
+        modelName={health?.model}
+        onSeek={(seconds) => {
+          seekToMs(seconds * 1000);
+          setSummaryOpen(false);
+        }}
+        onExportMarkdown={
+          desktop?.saveFileDialog
+            ? async (content, defaultFilename) => {
+                const defaultPath = selectedMediaPath
+                  ? buildDefaultExportPath(selectedMediaPath, "md")
+                  : defaultFilename;
+                const res = await desktop.saveFileDialog({
+                  title: "儲存 AI 章節筆記（.md）",
+                  defaultPath,
+                  content,
+                  filters: [{ name: "Markdown 筆記", extensions: ["md"] }],
+                });
+                if (res.saved && res.filePath) {
+                  setProgressText(`已儲存筆記至：${res.filePath}`);
+                }
+              }
+            : undefined
+        }
       />
     </div>
   );

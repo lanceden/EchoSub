@@ -11,4 +11,8 @@ export {
   type SavedHealthSnapshot,
   type TranslatorBackendType,
 } from "./components/SettingsModal";
+export {
+  default as SummaryModal,
+  type JobSummaryData,
+} from "./components/SummaryModal";
 export { default as TranscriptSidebar } from "./components/TranscriptSidebar";

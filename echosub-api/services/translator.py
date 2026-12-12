@@ -129,14 +129,35 @@ class TranslatorBackend(ABC):
     ) -> str:
         ...
 
-    def postprocess(self, text: str, target_lang: str) -> str:
-        cleaned = text.strip().strip('"').strip("'")
+    def clean_output(
+        self, text: str, target_lang: str, *, strip_quotes: bool = True
+    ) -> str:
+        cleaned = text.strip()
+        if strip_quotes:
+            cleaned = cleaned.strip('"').strip("'")
         # 移除部分推理模型可能輸出的 <think>...</think> 標籤
         if "</think>" in cleaned:
             cleaned = cleaned.split("</think>", 1)[1].strip()
         if self._cc and _should_convert_tw(target_lang):
             cleaned = self._cc.convert(cleaned)
         return cleaned
+
+    def postprocess(self, text: str, target_lang: str) -> str:
+        return self.clean_output(text, target_lang, strip_quotes=True)
+
+    async def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        max_tokens: int = 2048,
+        temperature: float = 0.2,
+        target_lang: str = "zh-TW",
+    ) -> str:
+        """通用長文／摘要生成介面，供章節大綱與筆記使用。"""
+        raise NotImplementedError(
+            f"Backend '{self.backend_name}' does not support generate_text"
+        )
 
     async def safe_translate(
         self,
@@ -293,6 +314,15 @@ class LocalTransformersTranslator(TranslatorBackend):
             )
             messages = [{"role": "user", "content": prompt}]
 
+        return self._run_local_messages_sync(
+            messages, max_new_tokens=self.settings.local_max_new_tokens
+        )
+
+    def _run_local_messages_sync(
+        self, messages: list[dict[str, str]], *, max_new_tokens: int
+    ) -> str:
+        import torch
+
         encoded = self._tokenizer_or_processor.apply_chat_template(
             messages,
             tokenize=True,
@@ -311,7 +341,7 @@ class LocalTransformersTranslator(TranslatorBackend):
         with torch.inference_mode():
             outputs = self._model.generate(
                 **model_inputs,
-                max_new_tokens=self.settings.local_max_new_tokens,
+                max_new_tokens=max_new_tokens,
                 do_sample=False,
             )
 
@@ -319,6 +349,30 @@ class LocalTransformersTranslator(TranslatorBackend):
         return self._tokenizer_or_processor.decode(
             generated_ids, skip_special_tokens=True
         )
+
+    async def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        max_tokens: int = 2048,
+        temperature: float = 0.2,
+        target_lang: str = "zh-TW",
+    ) -> str:
+        del temperature  # 本地模型固定使用貪婪解碼
+        await self.load()
+        messages = [
+            {"role": "user", "content": f"{system_prompt}\n\n{user_prompt}".strip()}
+        ]
+        async with self._lock:
+            raw = await asyncio.to_thread(
+                self._run_local_messages_sync,
+                messages,
+                max_new_tokens=max(
+                    self.settings.local_max_new_tokens, min(max_tokens, 2048)
+                ),
+            )
+        return self.clean_output(raw, target_lang, strip_quotes=False)
 
     async def translate(
         self,
@@ -423,6 +477,30 @@ class OpenAICompatibleTranslator(TranslatorBackend):
         )
         return response.choices[0].message.content or ""
 
+    async def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        max_tokens: int = 2048,
+        temperature: float = 0.2,
+        target_lang: str = "zh-TW",
+    ) -> str:
+        if self._client is None:
+            await self.load()
+
+        response = await self._client.chat.completions.create(
+            model=self.settings.openai_model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        )
+        raw = response.choices[0].message.content or ""
+        return self.clean_output(raw, target_lang, strip_quotes=False)
+
 
 class AnthropicTranslator(TranslatorBackend):
     """透過 Anthropic Claude Messages API 翻譯。"""
@@ -514,6 +592,38 @@ class AnthropicTranslator(TranslatorBackend):
             if isinstance(block, dict) and block.get("type") == "text"
         )
 
+    async def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        max_tokens: int = 2048,
+        temperature: float = 0.2,
+        target_lang: str = "zh-TW",
+    ) -> str:
+        if self._client is None:
+            await self.load()
+
+        response = await self._client.post(
+            "/v1/messages",
+            json={
+                "model": self.settings.anthropic_model,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "system": system_prompt,
+                "messages": [{"role": "user", "content": user_prompt}],
+            },
+        )
+        response.raise_for_status()
+        data = response.json()
+        blocks = data.get("content", [])
+        raw = "".join(
+            block.get("text", "")
+            for block in blocks
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+        return self.clean_output(raw, target_lang, strip_quotes=False)
+
 
 class GeminiTranslator(TranslatorBackend):
     """透過 Google Gemini OpenAI 相容端點翻譯。"""
@@ -596,6 +706,30 @@ class GeminiTranslator(TranslatorBackend):
             ],
         )
         return response.choices[0].message.content or ""
+
+    async def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        max_tokens: int = 2048,
+        temperature: float = 0.2,
+        target_lang: str = "zh-TW",
+    ) -> str:
+        if self._client is None:
+            await self.load()
+
+        response = await self._client.chat.completions.create(
+            model=self.settings.gemini_model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        )
+        raw = response.choices[0].message.content or ""
+        return self.clean_output(raw, target_lang, strip_quotes=False)
 
 
 def create_translator(settings: Settings) -> TranslatorBackend:

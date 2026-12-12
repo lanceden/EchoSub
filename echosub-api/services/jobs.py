@@ -165,6 +165,7 @@ class JobManager:
     ) -> None:
         self._jobs: dict[str, TranslationJob] = {}
         self._glossary_mem: list[dict[str, str]] = []
+        self._summaries_mem: dict[str, dict] = {}
         self._cache_dir = cache_dir
         resolved_db = db_path or (
             (cache_dir.parent / "echosub.db") if cache_dir else None
@@ -422,6 +423,42 @@ class JobManager:
         if self._db:
             return self._db.list_glossary()
         return list(self._glossary_mem)
+
+    def get_job_summary(self, job_id: str) -> dict | None:
+        if self._db:
+            return self._db.get_job_summary(job_id)
+        return self._summaries_mem.get(job_id)
+
+    def save_job_summary(
+        self,
+        *,
+        job_id: str,
+        summary_md: str,
+        chapters: list[dict],
+        backend_name: str,
+        model_name: str,
+    ) -> dict:
+        if self._db:
+            return self._db.upsert_job_summary(
+                job_id=job_id,
+                summary_md=summary_md,
+                chapters=chapters,
+                backend_name=backend_name,
+                model_name=model_name,
+            )
+        now = time.time()
+        existing = self._summaries_mem.get(job_id)
+        record = {
+            "job_id": job_id,
+            "summary_md": summary_md,
+            "chapters": chapters,
+            "backend_name": backend_name,
+            "model_name": model_name,
+            "created_at": existing["created_at"] if existing else now,
+            "updated_at": now,
+        }
+        self._summaries_mem[job_id] = record
+        return record
 
     def set_glossary(self, entries: list[dict[str, str]]) -> list[dict[str, str]]:
         now = time.time()

@@ -19,6 +19,7 @@ from services.srt import (
     parse_subtitles,
     timestamp_to_seconds,
 )
+from services.summarizer import generate_job_summary
 from services.transcriber import WhisperTranscriber
 from services.translator import TranslatorBackend
 from services.youtube import (
@@ -57,6 +58,10 @@ class UpdateCueRequest(BaseModel):
 
 class RetranslateCueRequest(BaseModel):
     instruction: str | None = None
+
+
+class SummaryGenerateRequest(BaseModel):
+    force: bool = False
 
 
 class GlossaryEntryModel(BaseModel):
@@ -599,6 +604,56 @@ async def retranslate_job_cue(
     if updated is None:
         raise HTTPException(status_code=404, detail="更新重翻結果失敗")
     return {"job_id": job_id, "cue": updated}
+
+
+@router.get("/jobs/{job_id}/summary")
+async def get_job_summary(request: Request, job_id: str):
+    """取得既有任務的 AI 章節大綱與重點筆記。"""
+    jobs = _get_jobs(request)
+    if jobs.get_job(job_id) is None:
+        raise HTTPException(status_code=404, detail="找不到指定的任務")
+    return {"job_id": job_id, "summary": jobs.get_job_summary(job_id)}
+
+
+@router.post("/jobs/{job_id}/summary")
+async def create_job_summary(
+    request: Request,
+    job_id: str,
+    body: SummaryGenerateRequest | None = None,
+):
+    """使用目前翻譯模型生成（或重新生成）AI 章節大綱與重點筆記。"""
+    jobs = _get_jobs(request)
+    job = jobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="找不到指定的任務")
+    if not job.cues:
+        raise HTTPException(status_code=400, detail="此任務尚無字幕內容，無法生成筆記")
+
+    force = bool(body.force) if body else False
+    if not force:
+        existing = jobs.get_job_summary(job_id)
+        if existing is not None:
+            return {"job_id": job_id, "summary": existing}
+
+    translator = _get_translator(request)
+    if translator.status != "ready":
+        await translator.load()
+
+    settings = get_settings()
+    result = await generate_job_summary(
+        translator=translator,
+        cues=list(job.cues),
+        title=job.source_label or "",
+        target_lang=job.target_lang or settings.target_lang,
+    )
+    saved = jobs.save_job_summary(
+        job_id=job_id,
+        summary_md=result["summary_md"],
+        chapters=result["chapters"],
+        backend_name=result["backend_name"],
+        model_name=result["model_name"],
+    )
+    return {"job_id": job_id, "summary": saved}
 
 
 @router.get("/glossary")

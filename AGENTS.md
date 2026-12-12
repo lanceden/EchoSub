@@ -1,0 +1,95 @@
+# AGENTS.md
+
+給 AI 程式助手（Antigravity、Codex、Claude Code、Cursor 等）的專案工作指南。使用者面向的說明請看 [README.md](./README.md) 與 [docs/USER_GUIDE.md](./docs/USER_GUIDE.md)。
+
+## 專案概觀
+
+EchoSub 是本機執行的雙語字幕工具：輸入 YouTube 網址或本地影音檔，後端抓字幕（或用 Whisper 轉錄）並逐句串流翻譯，前端提供可點擊、可搜尋的雙語逐字稿播放器。
+
+這是一個 **pnpm workspace monorepo**（結構與 `ai-audit-intelligence`、`memorySeatManagement-mono-repo` 一致）：前端子專案共用根目錄唯一的 `pnpm-lock.yaml`，Python 後端與免建置的擴充套件不在 workspace 內。設計規格見 [docs/superpowers/specs/2026-12-12-pnpm-monorepo-design.md](./docs/superpowers/specs/2026-12-12-pnpm-monorepo-design.md)。
+
+| 目錄 | 技術 | 說明 |
+| --- | --- | --- |
+| `echosub-api/` | Python 3.11+、FastAPI、pydantic-settings、SQLite、faster-whisper、transformers | 後端（**不在** pnpm workspace）：字幕抓取、Whisper 轉錄、翻譯、任務與斷點續譯 |
+| `echosub-desktop/` | Electron 35 + Vite 7 + React 19 + Tailwind 4 | workspace 成員。桌面版（主力產品），自動在背景啟動／回收 `echosub-api` |
+| `echosub-ui/` | Next.js 16 + React 19 + Tailwind 4 | workspace 成員。網頁版播放器（無後端時有 Demo 模式） |
+| `echosub-extension/` | Chrome / Edge Manifest V3，純 JS | 免建置的瀏覽器擴充套件（**不在** pnpm workspace），呼叫 `http://127.0.0.1:8000` |
+| `scripts/` | Node | `all.mjs`（`pnpm all` 同時啟動前後端）、`repo-hygiene.mjs`、`verify-api.mjs` |
+| `docs/` | Markdown / 圖片 | 操作手冊、截圖與設計規格（`docs/superpowers/specs/`） |
+
+## 常用指令
+
+套件管理一律使用 **pnpm 11**（根目錄 `package.json` 的 `packageManager` 釘版；pnpm 11 需要 **Node 22+**，CI 亦同）。`allowBuilds` / `overrides` 只能寫在根目錄 `pnpm-workspace.yaml`。開發環境為 Windows + PowerShell。
+
+```powershell
+# 前端依賴：只在根目錄安裝一次（不要在子專案內 pnpm install，也不要產生子專案 lockfile）
+pnpm install
+
+# 後端
+cd echosub-api
+python -m pip install -r requirements.txt      # 完整依賴（含 torch / whisper）
+python -m pip install -r requirements-dev.txt  # 只跑測試用的輕量依賴
+python -m uvicorn main:app --reload --port 8000
+pytest                                         # 測試在 tests/，pytest.ini 已設 pythonpath
+
+# 根目錄（子專案指令用 pnpm --filter <name> <script>）
+pnpm all | pnpm frontend | pnpm backend
+pnpm desktop:dev | pnpm desktop:pack           # pack 產出 echosub-desktop/release/win-unpacked/EchoSub.exe
+pnpm ui:dev
+pnpm verify                                    # hygiene + desktop + ui + api 全部檢查
+```
+
+## 修改後的驗證（對齊 CI `.github/workflows/ci.yml`）
+
+依變更範圍在根目錄執行對應檢查，全部通過才算完成（不確定就跑 `pnpm verify`）：
+
+- 動到 `echosub-api/` → `pnpm verify:api`（即 `pytest`）
+- 動到 `echosub-desktop/` → `pnpm verify:desktop`（typecheck + `build:renderer`）
+- 動到 `echosub-ui/` → `pnpm verify:ui`（typecheck + lint）
+- 動到 `package.json`、`pnpm-workspace.yaml`、版本號或新增檔案 → `pnpm verify:hygiene`（禁止子專案 lockfile / `package-lock.json`、檢查桌面版與擴充套件版本一致）
+- 動到桌面版依賴或打包設定 → 另外執行 `pnpm desktop:pack` 並啟動 `EchoSub.exe` 確認可帶起後端。桌面版 renderer 依賴一律放 `devDependencies`（由 Vite 打包），`electron/*.cjs` 只能 `require` `electron` 與 `node:*`。
+- `echosub-extension/` 沒有建置或測試，修改後請檢查 `manifest.json` 仍為合法 JSON，並說明需手動在瀏覽器重新載入擴充套件驗證。
+
+## 架構重點
+
+### 後端（`echosub-api/`）
+
+- `main.py`：建立 FastAPI app、CORS、lifespan，掛上 `routes/settings.py` 與 `routes/translate.py`。
+- `config.py`：`Settings`（pydantic-settings）。**使用者資料目錄**由 `get_data_dir()` 決定（Windows 為 `%APPDATA%\EchoSub`，可用 `ECHOSUB_DATA_DIR` 覆寫），其中存放 `.env`、`echosub.db` 與快取；`echosub-api/.env` 只是舊版遷移來源。
+- `services/`：
+  - `youtube.py`：YouTube 字幕抓取（含 yt-dlp fallback）
+  - `transcriber.py`：faster-whisper 轉錄（延遲載入）
+  - `translator.py`：翻譯後端 `local` / `openai` / `anthropic` / `gemini`，可經 `POST /settings` 熱切換
+  - `jobs.py`：任務生命週期、NDJSON 串流、取消與**斷點續譯**
+  - `db.py`：SQLite 持久化（`source_entries` 與逐句 `cues`）
+  - `srt.py`：SRT / VTT 解析與輸出
+- 串流端點回傳 `application/x-ndjson`，事件類型為 `status`、`cue`、`done`、`error`。修改事件格式時，**桌面版、網頁版與擴充套件三端都要同步更新**。
+- 翻譯預設 `en → zh-TW`，結果經 OpenCC（`s2twp`）轉台灣繁體用語。
+
+### 桌面版（`echosub-desktop/`）
+
+- `electron/main.cjs`：主程序，負責尋找 Python（`ECHOSUB_PYTHON` / `PYTHON` / `runtime.json` / `.venv`）、啟動 `uvicorn`、提供本地靜態伺服器與 IPC；`electron/preload.cjs` 暴露 API，型別在 `src/types/electron.d.ts`。
+- 打包時 `electron-builder` 會把整個 `../echosub-api` 以 `extraResources` 帶入（排除 `.env`、`*.db`、`tests/`、venv 等）。新增後端檔案若不該被打包，記得更新 `package.json` 的 `build.extraResources.filter`。
+
+### 前端程式碼重複
+
+`echosub-desktop/src/` 與 `echosub-ui/src/` 有同名元件與 `lib/subtitles.ts`，但**內容已分歧、並非共用**。修正 UI 共通邏輯（字幕解析、逐字稿側欄、設定視窗、播放器等）時，請評估兩邊是否都需要修改，並在回報中說明。
+
+### 網頁版（`echosub-ui/`）
+
+使用 Next.js 16，API 可能與訓練資料不同；修改前請先閱讀 [echosub-ui/AGENTS.md](./echosub-ui/AGENTS.md) 的指示（查閱 `node_modules/next/dist/docs/`）。後端位址由 `NEXT_PUBLIC_API_URL` 設定，預設 `http://localhost:8000`。
+
+## 慣例
+
+- **語言**：UI 文字、註解、文件、使用者訊息一律使用**繁體中文（台灣用語）**；程式識別字使用英文。
+- **Commit 訊息**：Conventional Commits 英文格式，例如 `fix(api): ...`、`feat(ui): ...`、`fix(player): ...`。
+- **版本號**：發版時需同步更新 `echosub-desktop/package.json` 與 `echosub-extension/manifest.json` 的 `version`；推送 `v*` tag 會觸發 `.github/workflows/release.yml` 打包 Windows 免安裝版與擴充套件 zip。
+- **文件同步**：新增或變更 API 端點、環境變數或使用者可見功能時，同步更新 `README.md`、`echosub-api/README.md`、`echosub-api/.env.example` 與 `docs/USER_GUIDE.md`（介面內的「操作手冊」會連到該檔）。
+- **測試**：後端新功能請在 `echosub-api/tests/` 補測試；測試不得依賴下載模型權重或網路（`requirements-dev.txt` 不含 torch / whisper，需以 mock 或替身處理）。
+
+## 注意事項
+
+- **不要提交**：`.env`、`*.db`、`.jobs_cache/`、`echosub-desktop/release/`、`dist/`、`node_modules/`、`electron/runtime.json` 等本機產物；也不要讀取或外流 `.env` 內的 API Key。
+- **不要自動下載大型模型**：本地翻譯模型約 3.6 GB、Whisper 約 1.6 GB。`PRELOAD_ON_STARTUP` 預設為 `false`，除非使用者明確要求，不要更改此行為或在驗證時觸發下載。
+- 擴充套件的 `host_permissions` 只允許 `127.0.0.1:8000` / `localhost:8000`；若變更後端預設埠，需同步修改擴充套件、桌面版（`ECHOSUB_API_PORT`）與 `scripts/all.mjs`。
+- `CORS_ORIGINS` 預設只允許 `localhost:3000/3001`；新增前端來源時要一併調整。

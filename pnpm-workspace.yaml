@@ -1,0 +1,12 @@
+# EchoSub pnpm workspace：前端子專案共用單一 pnpm-lock.yaml。
+# echosub-api（Python）與 echosub-extension（免建置純 JS）不在 workspace 內。
+# 注意：pnpm 11 只讀這裡的 allowBuilds / overrides，版本由根目錄 package.json 的 packageManager 釘住。
+packages:
+  - "echosub-desktop"
+  - "echosub-ui"
+  - "packages/*"
+allowBuilds:
+  electron: true
+  electron-winstaller: true
+  esbuild: true
+  sharp: true

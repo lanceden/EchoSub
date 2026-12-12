@@ -32,14 +32,14 @@ EchoSub/
 
 ### 桌面版（`echosub-desktop`，推薦）
 
-先安裝後端 Python 依賴與桌面端依賴（需要 Node.js 20+、pnpm、Python 3.11+；Whisper 辨識與 `.mkv` 相容串流需系統有 `ffmpeg`）：
+先安裝後端 Python 依賴與前端依賴（需要 Node.js 22+、pnpm 11、Python 3.11+；Whisper 辨識與 `.mkv` 相容串流需系統有 `ffmpeg`）。前端子專案是 pnpm workspace，**只要在專案根目錄執行一次 `pnpm install`**：
 
 ```bash
 cd echosub-api
 python -m pip install -r requirements.txt
 cp .env.example .env
 
-cd ../echosub-desktop
+cd ..
 pnpm install
 ```
 
@@ -63,12 +63,11 @@ pwsh -ExecutionPolicy Bypass -File echosub-desktop/scripts/create-shortcut.ps1
 
 只想先看介面效果的話，單獨啟動前端就會自動載入內建的互動範例（Demo 模式），不用先裝 Python 環境。
 
-要同時啟動前後端，先安裝兩邊的依賴，再從專案根目錄執行 `pnpm all`：
+要同時啟動前後端，先安裝依賴，再從專案根目錄執行 `pnpm all`：
 
 ```bash
-cd echosub-ui
 pnpm install
-cd ../echosub-api
+cd echosub-api
 python -m pip install -r requirements.txt
 cd ..
 pnpm all
@@ -85,12 +84,11 @@ pnpm backend
 
 ### 1. 啟動前端（`echosub-ui`）
 
-需要 Node.js 20+ 與 pnpm（或 npm）。
+需要 Node.js 22+ 與 pnpm 11（版本由根目錄 `package.json` 的 `packageManager` 釘住，可用 `corepack enable` 自動切換）。
 
 ```bash
-cd echosub-ui
-pnpm install
-pnpm dev
+pnpm install      # 在專案根目錄執行
+pnpm ui:dev
 ```
 
 打開 `http://localhost:3000` 就能開始用。若後端不是跑在 `http://localhost:8000`，在 `echosub-ui/.env.local` 設定 `NEXT_PUBLIC_API_URL` 即可。

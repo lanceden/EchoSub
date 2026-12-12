@@ -1,13 +1,20 @@
 {
   "name": "echosub",
   "private": true,
+  "packageManager": "pnpm@11.21.0",
   "scripts": {
     "all": "node scripts/all.mjs",
     "frontend": "node scripts/all.mjs frontend",
     "backend": "node scripts/all.mjs backend",
-    "desktop": "pnpm --dir echosub-desktop start",
-    "desktop:dev": "pnpm --dir echosub-desktop dev",
-    "desktop:pack": "pnpm --dir echosub-desktop pack:win",
-    "desktop:zip": "pnpm --dir echosub-desktop pack:zip"
+    "desktop": "pnpm --filter echosub-desktop start",
+    "desktop:dev": "pnpm --filter echosub-desktop dev",
+    "desktop:pack": "pnpm --filter echosub-desktop pack:win",
+    "desktop:zip": "pnpm --filter echosub-desktop pack:zip",
+    "ui:dev": "pnpm --filter echosub-ui dev",
+    "verify:hygiene": "node scripts/repo-hygiene.mjs",
+    "verify:desktop": "pnpm --filter echosub-desktop typecheck && pnpm --filter echosub-desktop build:renderer",
+    "verify:ui": "pnpm --filter echosub-ui typecheck && pnpm --filter echosub-ui lint",
+    "verify:api": "node scripts/verify-api.mjs",
+    "verify": "pnpm verify:hygiene && pnpm verify:desktop && pnpm verify:ui && pnpm verify:api"
   }
 }

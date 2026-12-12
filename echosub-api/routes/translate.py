@@ -673,6 +673,38 @@ async def update_glossary(request: Request, body: GlossaryUpdateRequest):
     return {"entries": saved}
 
 
+def _format_clock(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+def _make_whisper_progress(job: TranslationJob, base_message: str):
+    """建立可從背景執行緒呼叫的 Whisper 進度回報（百分比變動才推送）。"""
+    loop = asyncio.get_running_loop()
+    last_pct = -1
+
+    async def _apply(pct: int, position: float, duration: float) -> None:
+        if job.stage != "whisper":  # 已進入翻譯階段，不要覆寫較新的狀態
+            return
+        await job.set_status(
+            f"{base_message} {pct}%（{_format_clock(position)} / {_format_clock(duration)}）",
+            stage="whisper",
+            progress=pct,
+        )
+
+    def report(position: float, duration: float) -> None:
+        nonlocal last_pct
+        pct = min(99, int(position / duration * 100)) if duration > 0 else 0
+        if pct == last_pct:
+            return
+        last_pct = pct
+        asyncio.run_coroutine_threadsafe(_apply(pct, position, duration), loop)
+
+    return report
+
+
 async def _notify_if_waiting_for_queue_whisper(
     jobs: JobManager, job: TranslationJob
 ) -> None:
@@ -768,13 +800,13 @@ def launch_url_job(
                     audio_path = await download_youtube_audio(
                         url, Path(tmpdir), on_progress=report_download
                     )
-                    await job.set_status(
-                        f"正在使用 Whisper ({settings.whisper_model_id}) 轉錄語音...",
-                        stage="whisper",
-                    )
+                    whisper_msg = f"正在使用 Whisper ({settings.whisper_model_id}) 轉錄語音..."
+                    await job.set_status(whisper_msg, stage="whisper", progress=0)
                     await _notify_if_waiting_for_queue_whisper(jobs, job)
                     detected_lang, entries = await transcriber.transcribe(
-                        audio_path, language=source_lang
+                        audio_path,
+                        language=source_lang,
+                        on_progress=_make_whisper_progress(job, whisper_msg),
                     )
         else:
             await job.set_status("正在解析線上影片串流網址...", stage="fetching")
@@ -837,13 +869,13 @@ def launch_url_job(
                     audio_path = await download_youtube_audio(
                         url, Path(tmpdir), on_progress=report_download
                     )
-                    await job.set_status(
-                        f"正在使用 Whisper ({settings.whisper_model_id}) 轉錄語音...",
-                        stage="whisper",
-                    )
+                    whisper_msg = f"正在使用 Whisper ({settings.whisper_model_id}) 轉錄語音..."
+                    await job.set_status(whisper_msg, stage="whisper", progress=0)
                     await _notify_if_waiting_for_queue_whisper(jobs, job)
                     detected_lang, entries = await transcriber.transcribe(
-                        audio_path, language=source_lang
+                        audio_path,
+                        language=source_lang,
+                        on_progress=_make_whisper_progress(job, whisper_msg),
                     )
 
         if not entries:
@@ -894,13 +926,13 @@ def launch_media_path_job(
         job.media_path = resolved_str
         job.video_url = f"/jobs/{job.job_id}/media"
 
-        await job.set_status(
-            f"正在使用 Whisper ({settings.whisper_model_id}) 辨識 {filename}...",
-            stage="whisper",
-        )
+        whisper_msg = f"正在使用 Whisper ({settings.whisper_model_id}) 辨識 {filename}..."
+        await job.set_status(whisper_msg, stage="whisper", progress=0)
         await _notify_if_waiting_for_queue_whisper(jobs, job)
         detected_lang, entries = await transcriber.transcribe(
-            media_path, language=source_lang
+            media_path,
+            language=source_lang,
+            on_progress=_make_whisper_progress(job, whisper_msg),
         )
 
         if not entries:
@@ -1031,13 +1063,13 @@ async def media_transcribe_stream(
         job.media_path = str(media_path)
         job.video_url = f"/jobs/{job.job_id}/media"
 
-        await job.set_status(
-            f"正在使用 Whisper ({settings.whisper_model_id}) 辨識 {filename}...",
-            stage="whisper",
-        )
+        whisper_msg = f"正在使用 Whisper ({settings.whisper_model_id}) 辨識 {filename}..."
+        await job.set_status(whisper_msg, stage="whisper", progress=0)
         await _notify_if_waiting_for_queue_whisper(jobs, job)
         detected_lang, entries = await transcriber.transcribe(
-            media_path, language=source_lang
+            media_path,
+            language=source_lang,
+            on_progress=_make_whisper_progress(job, whisper_msg),
         )
 
         if not entries:

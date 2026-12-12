@@ -32,6 +32,7 @@ class TranslationJob:
     stage: str = "queued"
     message: str = "任務已建立..."
     total: int | None = None
+    progress: int | None = None  # 0–100；僅 Whisper 辨識階段會填入
     cues: InitVar[list[dict] | None] = None
     error: str | None = None
     last_position_ms: int = 0
@@ -164,9 +165,11 @@ class TranslationJob:
         *,
         stage: str | None = None,
         total: int | None = None,
+        progress: int | None = None,
     ) -> None:
         async with self._cond:
             self.message = message
+            self.progress = progress
             if stage is not None:
                 self.stage = stage
             if total is not None:
@@ -638,6 +641,7 @@ class JobManager:
                 message = job.message
                 stage = job.stage
                 total = job.total
+                progress = job.progress
                 error = job.error
                 video_url = job.video_url
                 file_name = job.display_name
@@ -670,6 +674,7 @@ class JobManager:
                         "stage": stage,
                         "message": message,
                         "total": total,
+                        "progress": progress,
                     }
                 )
 

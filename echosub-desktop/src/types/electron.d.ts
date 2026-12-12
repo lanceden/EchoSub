@@ -29,6 +29,18 @@ export interface BackendInfoResult {
   recentLogs: string[];
 }
 
+export interface SaveFileFilter {
+  name: string;
+  extensions: string[];
+}
+
+export interface SaveFileDialogOptions {
+  title?: string;
+  defaultPath?: string;
+  content: string;
+  filters?: SaveFileFilter[];
+}
+
 export interface EchoSubDesktopAPI {
   isDesktop: boolean;
   platform: string;
@@ -39,6 +51,7 @@ export interface EchoSubDesktopAPI {
     defaultPath: string,
     content: string,
   ) => Promise<SaveSrtResult>;
+  saveFileDialog: (options: SaveFileDialogOptions) => Promise<SaveSrtResult>;
   readSiblingSrt: (mediaFilePath: string) => Promise<SiblingSrtInfo | null>;
   getBackendInfo: () => Promise<BackendInfoResult>;
   restartBackend: () => Promise<{

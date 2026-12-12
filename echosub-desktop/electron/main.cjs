@@ -427,6 +427,23 @@ function registerIpcHandlers() {
     return { saved: true, filePath: result.filePath };
   });
 
+  ipcMain.handle(
+    "dialog:saveFile",
+    async (_event, { title, defaultPath, content, filters }) => {
+      if (!mainWindow) return { saved: false };
+      const result = await dialog.showSaveDialog(mainWindow, {
+        title: title || "另存新檔",
+        defaultPath: defaultPath || "echosub-export.txt",
+        filters: Array.isArray(filters) && filters.length > 0 ? filters : undefined,
+      });
+      if (result.canceled || !result.filePath) {
+        return { saved: false };
+      }
+      fs.writeFileSync(result.filePath, content, "utf-8");
+      return { saved: true, filePath: result.filePath };
+    },
+  );
+
   ipcMain.handle("fs:readSiblingSrt", async (_event, mediaFilePath) => {
     return findSiblingSrt(mediaFilePath);
   });

@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("echosubDesktop", {
   openSrtDialog: () => ipcRenderer.invoke("dialog:openSrt"),
   saveSrtDialog: (defaultPath, content) =>
     ipcRenderer.invoke("dialog:saveSrt", { defaultPath, content }),
+  saveFileDialog: (options) => ipcRenderer.invoke("dialog:saveFile", options),
   readSiblingSrt: (mediaFilePath) =>
     ipcRenderer.invoke("fs:readSiblingSrt", mediaFilePath),
   getBackendInfo: () => ipcRenderer.invoke("backend:getInfo"),

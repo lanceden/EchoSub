@@ -64,6 +64,163 @@ export function buildSrtFromCues(cues: SubtitleCue[]): string {
     .join("\n\n");
 }
 
+export interface AssExportOptions {
+  title?: string;
+  displayMode?: SubtitleDisplayMode;
+  fontScale?: SubtitleFontScale;
+  playResX?: number;
+  playResY?: number;
+}
+
+const ASS_FONT_SIZES: Record<SubtitleFontScale, { zh: number; en: number }> = {
+  sm: { zh: 48, en: 34 },
+  md: { zh: 58, en: 40 },
+  lg: { zh: 68, en: 48 },
+};
+
+export function formatAssTimestamp(ms: number): string {
+  const clamped = Math.max(0, Math.round(ms));
+  const hours = Math.floor(clamped / 3_600_000);
+  const minutes = Math.floor((clamped % 3_600_000) / 60_000);
+  const seconds = Math.floor((clamped % 60_000) / 1000);
+  const centis = Math.floor((clamped % 1000) / 10);
+  return `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(centis).padStart(2, "0")}`;
+}
+
+function escapeAssText(text: string): string {
+  return text
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .trim()
+    .replace(/\{/g, "｛")
+    .replace(/\}/g, "｝")
+    .replace(/\n+/g, "\\N");
+}
+
+/**
+ * 將雙語字幕匯出為 ASS（SubStation Alpha v4+）格式，保留「中上英下」雙樣式排版。
+ */
+export function buildAssFromCues(
+  cues: SubtitleCue[],
+  options: AssExportOptions = {},
+): string {
+  const title = (options.title || "EchoSub Bilingual Subtitles").replace(/[\r\n]+/g, " ");
+  const displayMode = options.displayMode ?? "bilingual";
+  const fontScale = options.fontScale ?? "md";
+  const playResX = options.playResX ?? 1920;
+  const playResY = options.playResY ?? 1080;
+  const sizes = ASS_FONT_SIZES[fontScale];
+
+  const header = [
+    "[Script Info]",
+    `Title: ${title}`,
+    "ScriptType: v4.00+",
+    "WrapStyle: 0",
+    "ScaledBorderAndShadow: yes",
+    `PlayResX: ${playResX}`,
+    `PlayResY: ${playResY}`,
+    "",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    `Style: ZhTop,Microsoft JhengHei,${sizes.zh},&H00FFFFFF,&H000000FF,&H00141414,&H80000000,-1,0,0,0,100,100,0,0,1,2.6,1.2,2,48,48,44,1`,
+    `Style: EnBottom,Arial,${sizes.en},&H00DCE6F0,&H000000FF,&H00141414,&H80000000,0,0,0,0,100,100,0,0,1,2.2,1.0,2,48,48,44,1`,
+    "",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+  ];
+
+  const events: string[] = [];
+  for (const cue of cues) {
+    const zh = cue.zh ? escapeAssText(cue.zh) : "";
+    const en = cue.en ? escapeAssText(cue.en) : "";
+
+    let text = "";
+    if (displayMode === "zh") {
+      text = zh;
+    } else if (displayMode === "en") {
+      text = en ? `{\\rEnBottom}${en}` : "";
+    } else {
+      if (zh && en) {
+        text = `${zh}\\N{\\rEnBottom}${en}`;
+      } else if (zh) {
+        text = zh;
+      } else if (en) {
+        text = `{\\rEnBottom}${en}`;
+      }
+    }
+
+    if (!text) continue;
+    const start = formatAssTimestamp(cue.start);
+    const end = formatAssTimestamp(Math.max(cue.end, cue.start + 100));
+    events.push(`Dialogue: 0,${start},${end},ZhTop,,0,0,0,,${text}`);
+  }
+
+  return [...header, ...events].join("\n");
+}
+
+export interface MarkdownChapter {
+  title: string;
+  start_ms: number;
+  end_ms?: number;
+  bullets?: string[];
+}
+
+export interface MarkdownNotesOptions {
+  title?: string;
+  sourceUrl?: string | null;
+  summaryMd?: string;
+  chapters?: MarkdownChapter[];
+  cues?: SubtitleCue[];
+  includeTranscript?: boolean;
+}
+
+/**
+ * 將 AI 章節摘要與雙語逐字稿組合為 Markdown 筆記。
+ */
+export function buildMarkdownNotes(options: MarkdownNotesOptions): string {
+  const sections: string[] = [];
+  const heading = (options.title || "EchoSub 影片筆記").trim();
+  sections.push(`# ${heading}`);
+
+  if (options.sourceUrl) {
+    sections.push(`- 來源：${options.sourceUrl}`);
+  }
+
+  if (options.summaryMd?.trim()) {
+    sections.push(`## 重點摘要\n\n${options.summaryMd.trim()}`);
+  }
+
+  if (options.chapters && options.chapters.length > 0) {
+    const chapterBlocks = options.chapters.map((chapter) => {
+      const startLabel = formatDisplayTime(chapter.start_ms);
+      const header = `### [${startLabel}] ${chapter.title.trim()}`;
+      const bullets = (chapter.bullets ?? [])
+        .map((b) => b.trim())
+        .filter(Boolean)
+        .map((b) => `- ${b}`)
+        .join("\n");
+      return bullets ? `${header}\n\n${bullets}` : header;
+    });
+    sections.push(`## 章節大綱\n\n${chapterBlocks.join("\n\n")}`);
+  }
+
+  if (options.includeTranscript && options.cues && options.cues.length > 0) {
+    const lines = options.cues
+      .map((cue) => {
+        const ts = formatDisplayTime(cue.start);
+        const body = [cue.zh?.trim(), cue.en?.trim()].filter(Boolean).join(" / ");
+        return body ? `- **[${ts}]** ${body}` : "";
+      })
+      .filter(Boolean)
+      .join("\n");
+    if (lines) {
+      sections.push(`## 雙語逐字稿\n\n${lines}`);
+    }
+  }
+
+  return sections.join("\n\n");
+}
+
 /**
  * 解析 SRT / WebVTT 字幕文字。
  * - 若有兩行以上，預設第一行為中文字幕、其餘合併為原文。

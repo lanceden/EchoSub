@@ -30,6 +30,7 @@ import HistoryDrawer, {
   type HistoryJobSummary,
 } from "@/components/HistoryDrawer";
 import {
+  buildAssFromCues,
   buildSrtFromCues,
   DEMO_SUBTITLES,
   DEMO_VIDEO_URL,
@@ -119,10 +120,13 @@ function getBaseName(filePath: string): string {
   return parts[parts.length - 1] || filePath;
 }
 
-function buildDefaultSrtPath(mediaPath: string | null): string {
-  if (!mediaPath) return "echosub-bilingual.srt";
-  const replaced = mediaPath.replace(/\.[^.\\/]+$/, ".srt");
-  return replaced === mediaPath ? `${mediaPath}.srt` : replaced;
+function buildDefaultExportPath(
+  mediaPath: string | null,
+  ext: string,
+): string {
+  if (!mediaPath) return `echosub-bilingual.${ext}`;
+  const replaced = mediaPath.replace(/\.[^.\\/]+$/, `.${ext}`);
+  return replaced === mediaPath ? `${mediaPath}.${ext}` : replaced;
 }
 
 function isMediaFileName(name: string): boolean {
@@ -890,12 +894,22 @@ export default function App() {
     setProgressText("已載入互動範例，點擊右側字幕可直接跳轉播放");
   };
 
+  const triggerBrowserDownload = (filename: string, content: string) => {
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleDownloadSrt = async () => {
     if (cues.length === 0) return;
     const srt = buildSrtFromCues(cues);
 
     if (desktop?.saveSrtDialog) {
-      const defaultPath = buildDefaultSrtPath(selectedMediaPath);
+      const defaultPath = buildDefaultExportPath(selectedMediaPath, "srt");
       const res = await desktop.saveSrtDialog(defaultPath, srt);
       if (res.saved && res.filePath) {
         setProgressText(`已儲存字幕至：${res.filePath}`);
@@ -903,13 +917,32 @@ export default function App() {
       return;
     }
 
-    const blob = new Blob([srt], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "echosub-bilingual.srt";
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBrowserDownload("echosub-bilingual.srt", srt);
+  };
+
+  const handleDownloadAss = async () => {
+    if (cues.length === 0) return;
+    const ass = buildAssFromCues(cues, {
+      title: selectedMediaName || activeUrl || "EchoSub Bilingual Subtitles",
+      displayMode,
+      fontScale,
+    });
+
+    if (desktop?.saveFileDialog) {
+      const defaultPath = buildDefaultExportPath(selectedMediaPath, "ass");
+      const res = await desktop.saveFileDialog({
+        title: "儲存雙語特效字幕（.ass）",
+        defaultPath,
+        content: ass,
+        filters: [{ name: "ASS 特效字幕", extensions: ["ass"] }],
+      });
+      if (res.saved && res.filePath) {
+        setProgressText(`已儲存 ASS 字幕至：${res.filePath}`);
+      }
+      return;
+    }
+
+    triggerBrowserDownload("echosub-bilingual.ass", ass);
   };
 
   const handleOpenHistory = () => {
@@ -2119,6 +2152,16 @@ export default function App() {
                     >
                       <Download className="h-3.5 w-3.5" />
                       儲存 SRT
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cues.length === 0}
+                      onClick={handleDownloadAss}
+                      title="匯出保留「中上英下」排版樣式的 ASS 雙語字幕"
+                      className="flex items-center gap-1.5 rounded-lg border border-indigo-400/30 bg-indigo-500/15 px-3 py-1.5 font-medium text-indigo-300 transition hover:bg-indigo-500/25 disabled:opacity-40"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      儲存 ASS
                     </button>
                   </div>
                 </div>

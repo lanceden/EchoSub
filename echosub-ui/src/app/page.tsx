@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import EchoSubPlayer, { type AbLoopRange } from "@/components/EchoSubPlayer";
 import {
+  buildAssFromCues,
   buildSrtFromCues,
   DEMO_SUBTITLES,
   DEMO_VIDEO_URL,
@@ -689,16 +690,29 @@ export default function Page() {
     setProgressText("已載入互動範例，點擊右側字幕可直接跳轉播放");
   };
 
-  const handleDownloadSrt = () => {
-    if (cues.length === 0) return;
-    const srt = buildSrtFromCues(cues);
-    const blob = new Blob([srt], { type: "text/plain;charset=utf-8" });
+  const triggerBrowserDownload = (filename: string, content: string) => {
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "echosub-bilingual.srt";
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadSrt = () => {
+    if (cues.length === 0) return;
+    triggerBrowserDownload("echosub-bilingual.srt", buildSrtFromCues(cues));
+  };
+
+  const handleDownloadAss = () => {
+    if (cues.length === 0) return;
+    const ass = buildAssFromCues(cues, {
+      title: selectedMediaName || activeUrl || "EchoSub Bilingual Subtitles",
+      displayMode,
+      fontScale,
+    });
+    triggerBrowserDownload("echosub-bilingual.ass", ass);
   };
 
   const seekToMs = useCallback((ms: number) => {
@@ -1643,6 +1657,16 @@ export default function Page() {
                     >
                       <Download className="h-3.5 w-3.5" />
                       匯出 SRT
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cues.length === 0}
+                      onClick={handleDownloadAss}
+                      title="匯出保留「中上英下」排版樣式的 ASS 雙語字幕"
+                      className="flex items-center gap-1.5 rounded-lg border border-indigo-400/30 bg-indigo-500/15 px-3 py-1.5 font-medium text-indigo-300 transition hover:bg-indigo-500/25 disabled:opacity-40"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      匯出 ASS
                     </button>
                   </div>
                 </div>

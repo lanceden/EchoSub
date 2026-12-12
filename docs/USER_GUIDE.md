@@ -46,8 +46,9 @@ EchoSub 提供三種使用形態，共用同一套本地 `echosub-api` 後端：
 - 支援 OpenAI 官方或任何 OpenAI 相容端點，無獨立顯卡也能流暢翻譯：
   - **OpenAI**：Base URL 填 `https://api.openai.com/v1`，填入你的 `sk-...` API Key，模型建議 `gpt-4o-mini` 或 `gpt-4.1-mini`。
   - **本機 Ollama**：Base URL 填 `http://localhost:11434/v1`，API Key 填 `ollama`，模型填本機已拉取的模型（如 `qwen3:8b`）。
+  - **低階顯卡／無獨顯推薦**：`ollama pull ali6parmak/hy-mt1.5:1.8b`（約 1.1 GB），模型名稱填 `ali6parmak/hy-mt1.5:1.8b`。模型名稱含 `hy-mt` 時會自動改用 HY-MT 官方單句提示格式（不附前後句），避免把上下文一起翻出。
 - 介面內提供一鍵「快速填入」按鈕，點選後只需貼上 API Key 即可儲存。
-- **關閉模型思考**：使用 Qwen3 等推理模型（例如自架的 vLLM / oMLX / llama.cpp）時，模型會先寫一大段思考過程才輸出譯文，翻字幕會很慢。勾選設定視窗中的「關閉模型思考」後，每句耗時可從十幾秒降到 1 秒內。預設關閉；OpenAI 官方等不支援此參數的端點請保持關閉。
+- **關閉模型思考**：使用 Qwen3 等推理模型（例如自架的 vLLM / oMLX / llama.cpp）時，模型會先寫一大段思考過程才輸出譯文，翻字幕會很慢。勾選設定視窗中的「關閉模型思考」後，每句耗時可從十幾秒降到 1 秒內（本機 Ollama `qwen3:8b` 實測由約 9 秒降到 0.2 秒）。Base URL 為 Ollama（埠 `11434` 或網址含 `ollama`）時會自動改送 `reasoning_effort: "none"`，其他端點送 `chat_template_kwargs.enable_thinking=false`。預設關閉；OpenAI 官方等不支援此參數的端點請保持關閉。
 
 ### 模式 C：Anthropic Claude（`anthropic`）
 - 原生呼叫 Anthropic Messages API（`https://api.anthropic.com/v1/messages`）：

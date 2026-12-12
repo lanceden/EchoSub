@@ -48,12 +48,95 @@ def test_safe_translate_shows_reason():
 def test_openai_disable_thinking_sends_extra_body():
     from services.translator import OpenAICompatibleTranslator
 
-    off = OpenAICompatibleTranslator(Settings(openai_disable_thinking=False))
-    on = OpenAICompatibleTranslator(Settings(openai_disable_thinking=True))
+    # 明確指定非 Ollama 端點（vLLM / llama.cpp 等），避免受本機 .env 或預設值影響
+    url = "http://127.0.0.1:8080/v1"
+    off = OpenAICompatibleTranslator(
+        Settings(openai_disable_thinking=False, openai_base_url=url)
+    )
+    on = OpenAICompatibleTranslator(
+        Settings(openai_disable_thinking=True, openai_base_url=url)
+    )
     assert off._extra_request_kwargs() == {}
     assert on._extra_request_kwargs() == {
         "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}
     }
+
+
+def test_openai_disable_thinking_uses_reasoning_effort_for_ollama():
+    # Ollama 會忽略 chat_template_kwargs，需改送 reasoning_effort="none" 才能關閉思考
+    from services.translator import OpenAICompatibleTranslator
+
+    for url in ("http://127.0.0.1:11434/v1", "http://my-ollama-box/v1"):
+        on = OpenAICompatibleTranslator(
+            Settings(openai_disable_thinking=True, openai_base_url=url)
+        )
+        assert on._extra_request_kwargs() == {"reasoning_effort": "none"}
+    off = OpenAICompatibleTranslator(
+        Settings(openai_disable_thinking=False, openai_base_url="http://127.0.0.1:11434/v1")
+    )
+    assert off._extra_request_kwargs() == {}
+
+
+class _FakeCompletions:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def create(self, **kwargs):
+        from types import SimpleNamespace
+
+        self.calls.append(kwargs)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="譯文"))]
+        )
+
+
+def _openai_with_fake_client(model: str):
+    from types import SimpleNamespace
+
+    from services.translator import OpenAICompatibleTranslator
+
+    translator = OpenAICompatibleTranslator(Settings(openai_model=model))
+    completions = _FakeCompletions()
+    translator._client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    return translator, completions
+
+
+def test_openai_hymt_uses_official_single_segment_prompt():
+    # HY-MT 收到前後句上下文時會把「上一行：」等標籤一起翻出，必須用官方單句格式
+    translator, completions = _openai_with_fake_client("ali6parmak/hy-mt1.5:1.8b")
+    asyncio.run(
+        translator.translate(
+            "Leave him alone.",
+            source_lang="en",
+            target_lang="zh-TW",
+            prev_text="Then I'm going to stop you.",
+            next_text="So, this is your true nature.",
+            glossary=[{"source": "him", "target": "他"}],
+        )
+    )
+    messages = completions.calls[0]["messages"]
+    assert len(messages) == 1 and messages[0]["role"] == "user"
+    content = messages[0]["content"]
+    assert content == (
+        "Refer to the glossary (him -> 他). Translate the following segment into "
+        "Chinese, without additional explanation.\n\nLeave him alone."
+    )
+    assert "stop you" not in content and "true nature" not in content
+
+
+def test_openai_generic_model_keeps_context_prompt():
+    translator, completions = _openai_with_fake_client("qwen3:8b")
+    asyncio.run(
+        translator.translate(
+            "Leave him alone.",
+            source_lang="en",
+            target_lang="zh-TW",
+            prev_text="Then I'm going to stop you.",
+        )
+    )
+    messages = completions.calls[0]["messages"]
+    assert messages[0]["role"] == "system"
+    assert "Previous line: Then I'm going to stop you." in messages[1]["content"]
 
 
 def _tw(text: str) -> str:

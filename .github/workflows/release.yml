@@ -80,12 +80,14 @@ jobs:
             release-assets/EchoSub-Desktop-win-x64-${{ steps.meta.outputs.tag }}.zip
             release-assets/EchoSub-Extension-${{ steps.meta.outputs.tag }}.zip
           body: |
+            > **從 v0.9.0 或更早版本升級**：請同時更新桌面版與瀏覽器擴充套件。桌面版改用 `41736`–`41740` 埠，舊版擴充套件只會尋找 `8000` 埠，無法連線到新版。設定與歷史紀錄會保留。
+
             ## 下載與使用說明
 
-            - **`EchoSub-Desktop-win-x64-${{ steps.meta.outputs.tag }}.zip`**（Windows 免安裝版，內含執行所需的一切元件，**不需安裝 Python**）：
+            - **`EchoSub-Desktop-win-x64-${{ steps.meta.outputs.tag }}.zip`**（Windows 免安裝版，內附 Python 與 ffmpeg，**不需另外安裝**）：
               1. 解壓縮後直接點兩下 `EchoSub.exe` 啟動。
               2. 首次啟動會自動跳出「**翻譯引擎與 API 設定**」視窗（**不會**預設自動下載大型模型），可選擇 **OpenAI / Ollama**、**Anthropic Claude** 或 **Google Gemini**。
-              3. 影片沒有現成字幕時會用 Whisper 在本機辨識語音，首次使用會下載模型（預設約 1.6 GB）。預設以 CPU 辨識；有 NVIDIA 顯示卡時，可在「設定」→「選用元件」安裝 GPU 加速或離線翻譯元件。
+              3. 影片沒有現成字幕時會用 Whisper 在本機辨識語音，首次使用會下載模型（預設約 1.6 GB）。預設以 CPU 辨識；有 NVIDIA 顯示卡時，可在「設定」→「選用元件」安裝 GPU 加速（下載約 527 MB）或離線翻譯元件（下載約 2.7 GB）。
               4. 完整說明請參考內建「操作手冊」按鈕或 [操作手冊（docs/USER_GUIDE.md）](https://github.com/lanceden/EchoSub/blob/main/docs/USER_GUIDE.md)。
             - **`EchoSub-Extension-${{ steps.meta.outputs.tag }}.zip`**（Chrome / Edge 擴充套件）：
               1. 解壓縮後打開 `chrome://extensions/`（或 `edge://extensions/`），開啟「開發人員模式」→「載入未封裝項目」選擇解壓後的資料夾。

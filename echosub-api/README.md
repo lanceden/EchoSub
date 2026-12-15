@@ -48,6 +48,8 @@ YouTube 抓取失效時，通常需要更新 `yt-dlp`。更新元件的主要套
 ## API 端點
 
 - `GET /health`：回傳識別欄位 `app`（固定為 `"echosub"`，桌面版與擴充套件用來確認埠上的服務是 EchoSub）、服務狀態、翻譯後端、翻譯模型與 Whisper 模型。
+- `GET /settings/model-status`：回傳目前設定的模型（`model`）與其在 oMLX 上的載入狀態（`state`：`loaded`、`loading`、`unloaded`、`insufficient`）；其他端點或查詢失敗時 `state` 為 `null`。只讀取狀態，不會觸發載入。
+- `POST /settings/models`：向翻譯端點查詢可用模型清單。端點為 oMLX 時另查 `/v1/models/status`，各模型附上 `loaded`、`loading`、`size_bytes`，並以 `memory`（`used_bytes`、`limit_bytes`）回傳記憶體用量；其他端點不含前三個欄位，`memory` 為 `null`。
 - `GET /components`、`POST /components/{id}/install`、`DELETE /components/{id}/install`、`DELETE /components/{id}`：選用元件的狀態、安裝、取消與移除，僅桌面版內建的 Python 可用；會變更狀態的請求需帶 `X-EchoSub-Request: 1` 標頭。元件存放於 `%LOCALAPPDATA%\EchoSub\components`（有設定 `ECHOSUB_DATA_DIR` 時則在該目錄下）。
 - `GET /jobs` / `GET /jobs/latest` / `GET /jobs/by_url` / `GET /jobs/{job_id}`：查詢 SQLite 翻譯歷史紀錄與單筆任務快照（含 `can_resume` 與已翻譯 `cues`）。
 - `GET /jobs/{job_id}/stream?from_index=0`：訂閱任務 NDJSON 串流，支援從指定句數補送。

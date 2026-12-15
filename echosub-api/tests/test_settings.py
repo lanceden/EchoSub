@@ -293,3 +293,152 @@ def test_list_provider_models_fetches_all_three_backends(tmp_path: Path):
         ]
         assert captured_requests[1][1].get("x-api-key") == "sk-ant-test"
         assert captured_requests[2][1].get("authorization") == "Bearer AIza-test"
+
+
+GIB = 1024**3
+
+
+def _query_models(tmp_path: Path, status_response, base_url: str = "http://mac.test:8000/v1"):
+    """以假的 OpenAI 相容端點查詢模型清單，回傳 (回應 JSON, 收到的請求)。"""
+    import httpx
+
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        if request.url.path.endswith("/models/status"):
+            if isinstance(status_response, Exception):
+                raise status_response
+            return status_response
+        return httpx.Response(200, json={"data": [{"id": "big"}, {"id": "alias-small"}, {"id": "other"}]})
+
+    app = FastAPI()
+    app.state.env_file = tmp_path / ".env"
+    app.include_router(settings_router)
+    app.state.models_http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        res = client.post(
+            "/settings/models",
+            json={"backend": "openai", "base_url": base_url, "api_key": "test-key"},
+        )
+    assert res.status_code == 200
+    return res.json(), captured
+
+
+def test_list_models_reports_loaded_state_and_memory(tmp_path: Path):
+    import httpx
+
+    data, captured = _query_models(
+        tmp_path,
+        httpx.Response(
+            200,
+            json={
+                "final_ceiling": 107 * GIB,
+                "current_model_memory": 84 * GIB,
+                "models": [
+                    {"id": "big", "loaded": True, "is_loading": False, "estimated_size": 80 * GIB, "actual_size": 84 * GIB},
+                    {"id": "small", "model_alias": "alias-small", "loaded": False, "is_loading": True, "estimated_size": 52 * GIB},
+                ],
+            },
+        ),
+    )
+
+    assert data["models"] == [
+        {"id": "big", "label": "big", "loaded": True, "loading": False, "size_bytes": 84 * GIB},
+        {"id": "alias-small", "label": "alias-small", "loaded": False, "loading": True, "size_bytes": 52 * GIB},
+        {"id": "other", "label": "other"},
+    ]
+    assert data["memory"] == {"used_bytes": 84 * GIB, "limit_bytes": 107 * GIB}
+    status_request = next(r for r in captured if r.url.path == "/v1/models/status")
+    assert status_request.headers["authorization"] == "Bearer test-key"
+
+
+def test_list_models_ignores_unsupported_status_endpoint(tmp_path: Path):
+    import httpx
+
+    plain = [{"id": i, "label": i} for i in ("big", "alias-small", "other")]
+    for response in (
+        httpx.Response(404, json={"detail": "Not Found"}),
+        httpx.Response(200, text="<html></html>"),
+        httpx.Response(200, json=["unexpected"]),
+        httpx.Response(200, json={"models": [{"id": "big"}, "bad"], "final_ceiling": None}),
+        httpx.ConnectTimeout("逾時"),
+    ):
+        data, _ = _query_models(tmp_path, response)
+        assert data["models"] == plain
+        assert data["memory"] is None
+
+
+def test_list_models_skips_status_for_known_unsupported_hosts(tmp_path: Path):
+    import httpx
+
+    for base_url in ("https://api.openai.com/v1", "http://localhost:11434/v1"):
+        _, captured = _query_models(tmp_path, httpx.Response(404), base_url)
+        assert [r.url.path for r in captured] == ["/v1/models"]
+
+
+def _query_model_status(tmp_path: Path, status_response, backend: str = "openai"):
+    import httpx
+
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return status_response
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        f"TRANSLATOR_BACKEND={backend}\nOPENAI_BASE_URL=http://mac.test:8000/v1\n"
+        "OPENAI_API_KEY=test-key\nOPENAI_MODEL=target\n",
+        encoding="utf-8",
+    )
+    app = FastAPI()
+    app.state.env_file = env_file
+    app.include_router(settings_router)
+    app.state.models_http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        res = client.get("/settings/model-status")
+    assert res.status_code == 200
+    return res.json(), captured
+
+
+def test_model_status_reports_each_state(tmp_path: Path):
+    import httpx
+
+    for loaded, loading, size, expected in (
+        (True, False, 84, "loaded"),
+        (False, True, 52, "loading"),
+        (False, False, 5, "unloaded"),
+        (False, False, 52, "insufficient"),
+    ):
+        data, captured = _query_model_status(
+            tmp_path,
+            httpx.Response(
+                200,
+                json={
+                    "final_ceiling": 107 * GIB,
+                    "current_model_memory": 84 * GIB,
+                    "models": [
+                        {"id": "target", "loaded": loaded, "is_loading": loading, "estimated_size": size * GIB}
+                    ],
+                },
+            ),
+        )
+        assert data == {"model": "target", "state": expected}
+        assert [r.url.path for r in captured] == ["/v1/models/status"]
+        assert captured[0].headers["authorization"] == "Bearer test-key"
+
+
+def test_model_status_is_null_when_unavailable(tmp_path: Path):
+    import httpx
+
+    for response in (
+        httpx.Response(404),
+        httpx.Response(200, json={"models": [{"id": "other", "loaded": True}]}),
+    ):
+        data, _ = _query_model_status(tmp_path, response)
+        assert data == {"model": "target", "state": None}
+
+    data, captured = _query_model_status(tmp_path, httpx.Response(404), backend="anthropic")
+    assert data["state"] is None
+    assert captured == []

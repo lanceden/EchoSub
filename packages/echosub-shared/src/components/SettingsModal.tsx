@@ -131,6 +131,60 @@ const GEMINI_MODEL_PRESETS = [
 interface ProviderModelOption {
   id: string;
   label: string;
+  /** 以下欄位只有支援載入狀態的端點（oMLX）才會回傳 */
+  loaded?: boolean;
+  loading?: boolean;
+  size_bytes?: number | null;
+}
+
+interface ServerMemory {
+  used_bytes: number;
+  limit_bytes: number;
+}
+
+const formatGb = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+
+function modelOptionLabel(model: ProviderModelOption) {
+  if (model.loading) return `${model.label}（載入中）`;
+  if (model.loaded) return `${model.label}（已載入）`;
+  return model.label;
+}
+
+function ModelLoadHint({
+  model,
+  memory,
+}: {
+  model: ProviderModelOption | undefined;
+  memory: ServerMemory | null;
+}) {
+  if (!model || model.loaded === undefined) return null;
+  if (model.loading) {
+    return <p className="text-[11px] text-zinc-400">伺服器正在載入此模型。</p>;
+  }
+  if (model.loaded) {
+    return (
+      <p className="text-[11px] text-teal-300">此模型已載入，可直接翻譯。</p>
+    );
+  }
+  if (
+    memory &&
+    model.size_bytes &&
+    memory.used_bytes + model.size_bytes > memory.limit_bytes
+  ) {
+    return (
+      <p className="text-[11px] leading-relaxed text-amber-300/90">
+        此模型尚未載入，記憶體可能不足：需要約 {formatGb(model.size_bytes)}
+        ，目前已用 {formatGb(memory.used_bytes)}，上限{" "}
+        {formatGb(memory.limit_bytes)}
+        。伺服器若無法自動卸載其他模型（使用中或已釘選），翻譯會失敗；可改選已載入的模型，或先到伺服器卸載。
+      </p>
+    );
+  }
+  return (
+    <p className="text-[11px] text-zinc-400">
+      此模型尚未載入，第一次翻譯時需等候載入。
+    </p>
+  );
 }
 
 interface ModelSelectorFieldProps {
@@ -141,6 +195,7 @@ interface ModelSelectorFieldProps {
   models: ProviderModelOption[];
   loading: boolean;
   error: string | null;
+  memory?: ServerMemory | null;
   onRefresh: () => void;
 }
 
@@ -152,6 +207,7 @@ function ModelSelectorField({
   models,
   loading,
   error,
+  memory = null,
   onRefresh,
 }: ModelSelectorFieldProps) {
   const [manualInput, setManualInput] = useState(false);
@@ -198,7 +254,7 @@ function ModelSelectorField({
           )}
           {models.map((m) => (
             <option key={m.id} value={m.id}>
-              {m.label}
+              {modelOptionLabel(m)}
             </option>
           ))}
         </select>
@@ -213,6 +269,10 @@ function ModelSelectorField({
         />
       )}
 
+      <ModelLoadHint
+        model={models.find((m) => m.id === value.trim())}
+        memory={memory}
+      />
       {error && <p className="text-[11px] text-amber-300/90">{error}</p>}
     </div>
   );
@@ -264,6 +324,7 @@ function SettingsModalContent({
     anthropic: [],
     gemini: [],
   });
+  const [openaiMemory, setOpenaiMemory] = useState<ServerMemory | null>(null);
   const [modelsLoading, setModelsLoading] = useState<
     Record<CloudBackend, boolean>
   >({
@@ -423,9 +484,13 @@ function SettingsModalContent({
         }
         throw new Error(message);
       }
-      const data = (await res.json()) as { models?: ProviderModelOption[] };
+      const data = (await res.json()) as {
+        models?: ProviderModelOption[];
+        memory?: ServerMemory | null;
+      };
       const list = Array.isArray(data.models) ? data.models : [];
       setProviderModels((prev) => ({ ...prev, [target]: list }));
+      if (target === "openai") setOpenaiMemory(data.memory ?? null);
       if (list.length === 0) {
         setModelsError((prev) => ({
           ...prev,
@@ -799,6 +864,7 @@ function SettingsModalContent({
                     models={providerModels.openai}
                     loading={modelsLoading.openai}
                     error={modelsError.openai}
+                    memory={openaiMemory}
                     onRefresh={() => void fetchProviderModels("openai")}
                   />
 

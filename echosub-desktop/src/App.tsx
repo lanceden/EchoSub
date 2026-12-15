@@ -48,6 +48,8 @@ import {
   type SubtitleCue,
   type SubtitleDisplayMode,
   type SubtitleFontScale,
+  ServerModelStatus,
+  useServerModelState,
 } from "@echosub/shared";
 import type { OpenMediaResult, SiblingSrtInfo } from "@/types/electron";
 
@@ -1408,6 +1410,8 @@ export default function App() {
   const isWinOverlay = Boolean(desktop && desktop.platform !== "darwin");
   const isMacTitlebar = Boolean(desktop && desktop.platform === "darwin");
 
+  const serverModelState = useServerModelState(API_BASE_URL, health);
+
   const statusIndicator = !health ? (
     <>
       <Loader2 className="h-3 w-3 shrink-0 animate-spin text-amber-400" />
@@ -1418,6 +1422,8 @@ export default function App() {
       <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
       <span className="truncate text-amber-200">尚未設定引擎（點此設定）</span>
     </>
+  ) : serverModelState && health.model ? (
+    <ServerModelStatus model={health.model} state={serverModelState} />
   ) : health.model_status === "ready" ? (
     <>
       <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />

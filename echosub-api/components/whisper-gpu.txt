@@ -1,0 +1,2 @@
+# 選用元件「語音辨識 GPU 加速」：CTranslate2 只缺 cuBLAS 12（cuDNN 已隨附）。變更後執行 pnpm lock:python
+nvidia-cublas-cu12>=12.4,<13

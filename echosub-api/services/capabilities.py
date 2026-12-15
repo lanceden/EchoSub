@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import ctypes
 import importlib.util
-import logging
 import sys
 from functools import lru_cache
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
-
 LOCAL_MODEL_UNAVAILABLE_MESSAGE = (
-    "此版本未包含本機離線翻譯元件，請在「設定」改用 OpenAI / Ollama 相容 API、"
+    "尚未安裝本機離線翻譯元件，請在「設定」安裝，或改用 OpenAI / Ollama 相容 API、"
     "Anthropic Claude 或 Google Gemini"
 )
 
@@ -31,18 +28,23 @@ def local_model_available() -> bool:
     return _is_installed("torch") and _is_installed("transformers")
 
 
-def _load_cublas() -> bool:
-    """載入 CTranslate2 需要的 cuBLAS 12；載入後 CTranslate2 便能以名稱找到它。"""
+def _cublas_candidates() -> list[str]:
+    """cuBLAS 12 可能的位置：torch（CUDA 12 版）自帶、nvidia-cublas-cu12 套件、系統路徑。"""
     name = "cublas64_12.dll" if sys.platform == "win32" else "libcublas.so.12"
-    candidates: list[str] = []
-    nvidia = importlib.util.find_spec("nvidia")
-    for root in (nvidia.submodule_search_locations or []) if nvidia else []:
-        for sub in ("bin", "lib"):
-            path = Path(root) / "cublas" / sub / name
-            if path.is_file():
-                candidates.append(str(path))
-    candidates.append(name)
-    for candidate in candidates:
+    folders: list[Path] = []
+    torch_spec = importlib.util.find_spec("torch")
+    if torch_spec is not None and torch_spec.origin:
+        folders.append(Path(torch_spec.origin).parent / "lib")
+    nvidia_spec = importlib.util.find_spec("nvidia")
+    if nvidia_spec is not None:
+        for root in nvidia_spec.submodule_search_locations or []:
+            folders += [Path(root) / "cublas" / "bin", Path(root) / "cublas" / "lib"]
+    return [str(folder / name) for folder in folders if (folder / name).is_file()] + [name]
+
+
+def _load_cublas() -> bool:
+    """載入 CTranslate2 需要的 cuBLAS；載入後 CTranslate2 便能以名稱找到它。"""
+    for candidate in _cublas_candidates():
         try:
             ctypes.CDLL(candidate)
             return True
@@ -51,21 +53,17 @@ def _load_cublas() -> bool:
     return False
 
 
-@lru_cache(maxsize=1)
-def whisper_gpu_available() -> bool:
-    """Whisper 能否使用 GPU。torch 會附帶 CUDA 函式庫，優先以它判斷；
-    沒有 torch 或只是 CPU 版時，再直接詢問 CTranslate2。"""
-    if _is_installed("torch"):
-        try:
-            import torch
-
-            if torch.cuda.is_available():
-                return True
-        except Exception:
-            logger.debug("無法以 torch 偵測 CUDA", exc_info=True)
+def nvidia_gpu_present() -> bool:
+    """是否有 CTranslate2 可用的 NVIDIA 顯示卡（不代表 CUDA 函式庫已齊全）。"""
     try:
         import ctranslate2
 
-        return ctranslate2.get_cuda_device_count() > 0 and _load_cublas()
+        return ctranslate2.get_cuda_device_count() > 0
     except Exception:
         return False
+
+
+@lru_cache(maxsize=1)
+def whisper_gpu_available() -> bool:
+    """Whisper 能否使用 GPU：需要 NVIDIA 顯示卡與 cuBLAS 12，不需載入 torch。"""
+    return nvidia_gpu_present() and _load_cublas()

@@ -1,0 +1,6 @@
+# 選用元件「離線翻譯」：使用者在設定頁按鈕安裝。變更後執行 pnpm lock:python
+# cu128 支援 RTX 50 系列，並附帶 CTranslate2 需要的 cuBLAS 12（Whisper GPU 加速共用）；cu130 以上則不含
+torch==2.9.1+cu128
+transformers>=4.51
+accelerate>=1.5
+sentencepiece>=0.2

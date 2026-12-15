@@ -49,8 +49,7 @@ def test_explicit_cuda_falls_back_to_cpu(monkeypatch):
 @pytest.mark.parametrize(
     ("devices", "cublas", "expected"), [(1, True, True), (1, False, False), (0, True, False)]
 )
-def test_gpu_detection_without_torch(monkeypatch, devices, cublas, expected):
-    monkeypatch.setattr(capabilities, "_is_installed", lambda _name: False)
+def test_gpu_detection(monkeypatch, devices, cublas, expected):
     monkeypatch.setattr(capabilities, "_load_cublas", lambda: cublas)
     monkeypatch.setitem(
         sys.modules,
@@ -60,15 +59,21 @@ def test_gpu_detection_without_torch(monkeypatch, devices, cublas, expected):
     assert capabilities.whisper_gpu_available() is expected
 
 
-def test_cpu_only_torch_still_checks_ctranslate2(monkeypatch):
-    cpu_torch = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False))
-    monkeypatch.setitem(sys.modules, "torch", cpu_torch)
-    monkeypatch.setattr(capabilities, "_is_installed", lambda _name: True)
-    monkeypatch.setattr(capabilities, "_load_cublas", lambda: True)
-    monkeypatch.setitem(
-        sys.modules, "ctranslate2", types.SimpleNamespace(get_cuda_device_count=lambda: 1)
-    )
-    assert capabilities.whisper_gpu_available() is True
+def test_cublas_is_found_inside_torch_before_nvidia_package(tmp_path, monkeypatch):
+    name = "cublas64_12.dll" if sys.platform == "win32" else "libcublas.so.12"
+    torch_lib = tmp_path / "torch" / "lib"
+    nvidia_bin = tmp_path / "nvidia" / "cublas" / "bin"
+    for folder in (torch_lib, nvidia_bin):
+        folder.mkdir(parents=True)
+        (folder / name).touch()
+    (tmp_path / "torch" / "__init__.py").touch()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    monkeypatch.delitem(sys.modules, "nvidia", raising=False)
+
+    candidates = capabilities._cublas_candidates()
+
+    assert candidates == [str(torch_lib / name), str(nvidia_bin / name), name]
 
 
 def test_leftover_folder_is_not_installed(tmp_path, monkeypatch):
@@ -80,7 +85,7 @@ def test_leftover_folder_is_not_installed(tmp_path, monkeypatch):
 def test_local_translator_reports_missing_components(monkeypatch):
     monkeypatch.setattr(translator, "local_model_available", lambda: False)
     local = translator.LocalTransformersTranslator(Settings())
-    with pytest.raises(RuntimeError, match="未包含本機離線翻譯元件"):
+    with pytest.raises(RuntimeError, match="尚未安裝本機離線翻譯元件"):
         local._load_sync()
 
 

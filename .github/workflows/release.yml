@@ -85,7 +85,7 @@ jobs:
             - **`EchoSub-Desktop-win-x64-${{ steps.meta.outputs.tag }}.zip`**（Windows 免安裝版，內含執行所需的一切元件，**不需安裝 Python**）：
               1. 解壓縮後直接點兩下 `EchoSub.exe` 啟動。
               2. 首次啟動會自動跳出「**翻譯引擎與 API 設定**」視窗（**不會**預設自動下載大型模型），可選擇 **OpenAI / Ollama**、**Anthropic Claude** 或 **Google Gemini**。
-              3. 影片沒有現成字幕時會用 Whisper 在本機辨識語音，首次使用會下載模型（預設約 1.6 GB）。此版本以 CPU 辨識，也未包含「本機離線模型」翻譯；想在本機翻譯可搭配 Ollama。
+              3. 影片沒有現成字幕時會用 Whisper 在本機辨識語音，首次使用會下載模型（預設約 1.6 GB）。預設以 CPU 辨識；有 NVIDIA 顯示卡時，可在「設定」→「選用元件」安裝 GPU 加速或離線翻譯元件。
               4. 完整說明請參考內建「操作手冊」按鈕或 [操作手冊（docs/USER_GUIDE.md）](https://github.com/lanceden/EchoSub/blob/main/docs/USER_GUIDE.md)。
             - **`EchoSub-Extension-${{ steps.meta.outputs.tag }}.zip`**（Chrome / Edge 擴充套件）：
               1. 解壓縮後打開 `chrome://extensions/`（或 `edge://extensions/`），開啟「開發人員模式」→「載入未封裝項目」選擇解壓後的資料夾。

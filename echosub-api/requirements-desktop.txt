@@ -1,4 +1,4 @@
-# 桌面版內建 Python 的依賴；變更後需重新產生 requirements-desktop.lock（指令見 README.md）
+# 桌面版內建 Python 的依賴；變更後執行 pnpm lock:python
 -r requirements-core.txt
 
 # ctranslate2 與 onnxruntime 需要 VC++ 執行階段，全新的 Windows 不一定有，故隨附

@@ -37,7 +37,7 @@ EchoSub/
 
 ### 桌面版（`echosub-desktop`，推薦）
 
-**一般使用者**：從 [Releases](https://github.com/lanceden/EchoSub/releases) 下載 `EchoSub-Desktop-win-x64-*.zip`，解壓縮後點兩下 `EchoSub.exe` 即可，**不需安裝 Python 或輸入任何指令**。發佈版內含字幕抓取、雲端／Ollama 翻譯與 Whisper（CPU）所需元件；本機離線翻譯模型與 Whisper GPU 加速目前需從原始碼執行。播放 `.mkv` 等需轉碼的格式時，系統需有 `ffmpeg`。
+**一般使用者**：從 [Releases](https://github.com/lanceden/EchoSub/releases) 下載 `EchoSub-Desktop-win-x64-*.zip`，解壓縮後點兩下 `EchoSub.exe` 即可，**不需安裝 Python 或輸入任何指令**。發佈版內含字幕抓取、雲端／Ollama 翻譯與 Whisper（CPU）所需元件；有 NVIDIA 顯示卡時，可在「設定」→「選用元件」按鈕安裝 **語音辨識 GPU 加速**（下載約 527 MB）或 **離線翻譯元件**（下載約 2.7 GB，已包含 GPU 加速）。播放 `.mkv` 等需轉碼的格式時，系統需有 `ffmpeg`。
 
 **從原始碼執行或打包**：先安裝後端 Python 依賴與前端依賴（需要 Node.js 22+、pnpm 11、Python 3.11+；Whisper 辨識與 `.mkv` 相容串流需系統有 `ffmpeg`）。前端子專案是 pnpm workspace，**只要在專案根目錄執行一次 `pnpm install`**：
 
@@ -63,7 +63,7 @@ pnpm desktop:pack
 pnpm desktop:smoke
 ```
 
-打包時會自動下載固定版本的 Python 並安裝核心套件（首次約需下載 150 MB，之後沿用），放進發佈包的 `resources/python`。若要讓打包版改用自己的 Python 環境（例如已安裝 `torch` 以使用離線翻譯模型或 GPU），請設定環境變數 `ECHOSUB_PYTHON` 為該環境的 `python.exe`。
+打包時會自動下載固定版本的 Python 並安裝核心套件（首次約需下載 150 MB，之後沿用），放進發佈包的 `resources/python`。若要讓打包版改用自己的 Python 環境，請設定環境變數 `ECHOSUB_PYTHON` 為該環境的 `python.exe`。
 
 打包後可執行以下指令在 Windows 桌面建立捷徑，之後**點兩下桌面圖示即可直接啟動**（自動在背景拉起並回收 `echosub-api`，無需手動開終端機）：
 
@@ -184,6 +184,9 @@ LOCAL_MODEL_ID=tencent/HY-MT1.5-1.8B
 | Method | Path | 說明 |
 | --- | --- | --- |
 | `GET` | `/health` | 檢查服務狀態與目前使用的翻譯／Whisper 模型（`app` 固定為 `echosub`，供用戶端辨識） |
+| `GET` | `/components` | 桌面版選用元件（GPU 加速、離線翻譯）的狀態與安裝進度 |
+| `POST` / `DELETE` | `/components/{id}/install` | 開始／取消安裝元件（需 `X-EchoSub-Request: 1` 標頭） |
+| `DELETE` | `/components/{id}` | 標記移除元件，下次啟動時刪除（需 `X-EchoSub-Request: 1` 標頭） |
 | `GET` | `/settings` | 取得目前翻譯引擎設定（遮罩回傳 OpenAI / Claude / Gemini API Key 預覽） |
 | `POST` | `/settings` | 寫入使用者資料目錄 `.env`（Windows 預設 `%APPDATA%\EchoSub\.env`）並熱切換翻譯引擎與 Whisper 設定 |
 | `GET` | `/jobs` | 列出 SQLite（Windows 預設 `%APPDATA%\EchoSub\echosub.db`）中所有翻譯歷史紀錄（支援 `q` 搜尋與 `limit`） |

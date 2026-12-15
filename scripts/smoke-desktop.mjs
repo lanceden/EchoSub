@@ -63,6 +63,9 @@ for name in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140
   if (imports.status !== 0) console.error(imports.stderr || imports.error);
   check(imports.status === 0, "內建 Python 能載入所有核心套件與 VC++ 執行階段");
 
+  const pip = spawnSync(path.join(appDir, "resources", "python", "python.exe"), ["-s", "-m", "pip", "--version"], { env });
+  check(pip.status === 0, "內建 pip 可用（安裝選用元件需要）");
+
   child = spawn(path.join(appDir, "EchoSub.exe"), [`--user-data-dir=${path.join(tempDir, "profile")}`], { env, stdio: "ignore" });
   const deadline = Date.now() + START_TIMEOUT_MS;
   let health = null;
@@ -73,6 +76,7 @@ for name in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140
   }
   check(health?.app === "echosub", "EchoSub.exe 能自行啟動後端");
   check(Array.isArray((await getJson("/jobs?limit=1")).jobs), "資料庫可讀取");
+  check((await getJson("/components")).supported === true, "可在設定頁安裝選用元件");
   check((await getJson("/settings")).local_model_available === false, "使用的是內建 Python，不是系統 Python");
 } catch (error) {
   failed = true;

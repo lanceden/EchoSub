@@ -596,7 +596,7 @@ function SettingsModalContent({
                         : "離線免費，需下載權重（建議 8 GB+ VRAM）"
                       : canInstallLocal
                         ? modelDownloaded
-                          ? "模型已下載，只缺離線翻譯元件，點此前往安裝"
+                          ? "模型已下載，只缺執行程式（離線翻譯元件），點此前往安裝"
                           : "需安裝離線翻譯元件，點此前往安裝"
                         : "需 NVIDIA 顯示卡與離線翻譯元件；想在本機翻譯可改用 Ollama"}
                   </p>

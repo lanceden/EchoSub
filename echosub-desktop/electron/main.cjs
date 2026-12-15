@@ -291,11 +291,14 @@ async function ensureBackendRunning() {
     PYTHONIOENCODING: "utf-8",
     PYTHONUNBUFFERED: "1",
   };
+  // 後端據此決定是否提供「安裝選用元件」，不能沿用外部環境的值
+  delete env.ECHOSUB_BUNDLED_PYTHON;
   if (pythonExe === bundledPythonPath()) {
     // 與使用者電腦上的 Python 完全隔離，避免載入不相容的套件
     delete env.PYTHONHOME;
     delete env.PYTHONPATH;
     env.PYTHONNOUSERSITE = "1";
+    env.ECHOSUB_BUNDLED_PYTHON = "1";
   }
 
   const child = spawn(

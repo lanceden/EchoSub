@@ -1,5 +1,5 @@
 # 核心依賴：字幕抓取、雲端／Ollama 翻譯、Whisper 語音辨識（桌面版內建 Python 只安裝這些）
-# 變更後需重新產生 requirements-desktop.lock，指令見 echosub-api/README.md
+# 變更後執行 pnpm lock:python
 fastapi>=0.115
 uvicorn[standard]>=0.34
 python-multipart>=0.0.20

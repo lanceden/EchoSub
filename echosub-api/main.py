@@ -10,9 +10,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from config import ENV_FILE, get_data_dir, get_settings, is_configured
+from routes.components import router as components_router
 from routes.queue import router as queue_router
 from routes.settings import router as settings_router
 from routes.translate import backfill_url_titles, router as translate_router
+from services.components import ComponentManager
 from services.jobs import JobManager
 from services.queue import QueueManager
 from services.transcriber import WhisperTranscriber
@@ -74,6 +76,11 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     env_file: Path = getattr(app.state, "env_file", ENV_FILE)
     app.state.env_file = env_file
+
+    # 須在建立翻譯引擎前執行，讓已安裝的選用元件可被載入
+    components = ComponentManager()
+    components.startup()
+    app.state.components = components
 
     translator = create_translator(settings)
     base_dir = Path(__file__).resolve().parent
@@ -146,6 +153,7 @@ async def lifespan(app: FastAPI):
             bg_task = getattr(app.state, task_attr, None)
             if bg_task and not bg_task.done():
                 bg_task.cancel()
+        await components.cancel_install()
         await queue.shutdown()
         await jobs.shutdown()
         current_translator = getattr(app.state, "translator", None)
@@ -165,6 +173,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(settings_router)
+app.include_router(components_router)
 app.include_router(translate_router)
 app.include_router(queue_router)
 

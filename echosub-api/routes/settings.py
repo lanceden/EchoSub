@@ -68,13 +68,9 @@ def _mask_api_key(key: str) -> str:
 
 async def _capabilities() -> dict:
     """選用元件的可用狀態，供設定視窗標示。"""
-    local_available = local_model_available()
     return {
-        "local_model_available": local_available,
-        # 有 torch 的完整環境不為了顯示狀態而載入 torch，回傳 None 代表未檢查
-        "whisper_gpu_available": None
-        if local_available
-        else await asyncio.to_thread(whisper_gpu_available),
+        "local_model_available": local_model_available(),
+        "whisper_gpu_available": await asyncio.to_thread(whisper_gpu_available),
     }
 
 

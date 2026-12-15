@@ -17,13 +17,16 @@ uvicorn main:app --reload --port 8000
 - `requirements-core.txt`：核心依賴。
 - `requirements.txt`：核心依賴加上本機離線翻譯模型。
 - `requirements-desktop.txt`：核心依賴加上桌面版需隨附的 VC++ 執行階段。
-- `requirements-desktop.lock`：桌面版內建 Python 使用的鎖定版本（含雜湊）。變更 `requirements-core.txt` 或 `requirements-desktop.txt` 後需以 [uv](https://docs.astral.sh/uv/) 重新產生：
+- `requirements-desktop.lock`：桌面版內建 Python 使用的鎖定版本（含雜湊）。
+- `components/*.txt`、`components/*.lock`：使用者可在設定頁安裝的選用元件（Whisper GPU 加速、離線翻譯），不含核心已有的套件。
+
+變更任何 `.txt` 後，需安裝 [uv](https://docs.astral.sh/uv/) 並在專案根目錄重新產生鎖定檔：
 
 ```bash
-uv pip compile requirements-desktop.txt --python-version 3.12 --python-platform x86_64-pc-windows-msvc --only-binary :all: --generate-hashes --custom-compile-command "見 echosub-api/README.md" -o requirements-desktop.lock
+pnpm lock:python             # 加上 --upgrade 可更新所有套件
 ```
 
-加上 `--upgrade` 可更新所有套件；YouTube 抓取失效時，通常需要更新 `yt-dlp`。
+YouTube 抓取失效時，通常需要更新 `yt-dlp`。更新元件的主要套件後，請同步修改 `services/components.py` 中顯示給使用者的大小。元件的鎖定檔內容改變時，已安裝的使用者會看到「重新安裝」。
 
 ## 環境變數
 
@@ -45,6 +48,7 @@ uv pip compile requirements-desktop.txt --python-version 3.12 --python-platform 
 ## API 端點
 
 - `GET /health`：回傳識別欄位 `app`（固定為 `"echosub"`，桌面版與擴充套件用來確認埠上的服務是 EchoSub）、服務狀態、翻譯後端、翻譯模型與 Whisper 模型。
+- `GET /components`、`POST /components/{id}/install`、`DELETE /components/{id}/install`、`DELETE /components/{id}`：選用元件的狀態、安裝、取消與移除，僅桌面版內建的 Python 可用；會變更狀態的請求需帶 `X-EchoSub-Request: 1` 標頭。元件存放於 `%LOCALAPPDATA%\EchoSub\components`（有設定 `ECHOSUB_DATA_DIR` 時則在該目錄下）。
 - `GET /jobs` / `GET /jobs/latest` / `GET /jobs/by_url` / `GET /jobs/{job_id}`：查詢 SQLite 翻譯歷史紀錄與單筆任務快照（含 `can_resume` 與已翻譯 `cues`）。
 - `GET /jobs/{job_id}/stream?from_index=0`：訂閱任務 NDJSON 串流，支援從指定句數補送。
 - `POST /jobs/{job_id}/resume`：從中斷、取消或重啟時的句數斷點續譯，不重跑 Whisper 與已完成句子。

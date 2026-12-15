@@ -15,7 +15,7 @@ EchoSub 是本機執行的雙語字幕工具：輸入 YouTube 網址或本地影
 | `echosub-desktop/` | Electron 35 + Vite 7 + React 19 + Tailwind 4 | workspace 成員。桌面版（主力產品），自動在背景啟動／回收 `echosub-api` |
 | `echosub-ui/` | Next.js 16 + React 19 + Tailwind 4 | workspace 成員。網頁版播放器（無後端時有 Demo 模式） |
 | `echosub-extension/` | Chrome / Edge Manifest V3，純 JS | 免建置的瀏覽器擴充套件（**不在** pnpm workspace），自動尋找本機後端（`41736`–`41740`、`8000`） |
-| `scripts/` | Node | `all.mjs`（`pnpm all` 同時啟動前後端）、`build-python-runtime.mjs`（組裝內建 Python）、`smoke-desktop.mjs`（打包驗證）、`repo-hygiene.mjs`、`verify-api.mjs` |
+| `scripts/` | Node | `all.mjs`（`pnpm all` 同時啟動前後端）、`build-python-runtime.mjs`（組裝內建 Python）、`lock-python.mjs`（產生 Python 鎖定檔）、`smoke-desktop.mjs`（打包驗證）、`repo-hygiene.mjs`、`verify-api.mjs` |
 | `docs/` | Markdown / 圖片 | 操作手冊、截圖與設計規格（`docs/superpowers/specs/`） |
 
 ## 常用指令
@@ -65,6 +65,7 @@ pnpm verify                                    # hygiene + shared + desktop + ui
   - `translator.py`：翻譯後端 `local` / `openai` / `anthropic` / `gemini`，可經 `POST /settings` 熱切換
   - `jobs.py`：任務生命週期、NDJSON 串流、取消與**斷點續譯**
   - `db.py`：SQLite 持久化（翻譯中用 `source_entries` 與逐句 `cues`；`done` 後整包封存為 JSON 存 `job_archives` 並刪除逐句列，寫入逐句前會先展開封存）
+  - `components.py` / `capabilities.py`：桌面版選用元件的安裝與移除、GPU 與離線翻譯的可用性偵測
   - `srt.py`：SRT / VTT 解析與輸出
 - 串流端點回傳 `application/x-ndjson`，事件類型為 `status`、`cue`、`done`、`error`。修改事件格式時，**桌面版、網頁版與擴充套件三端都要同步更新**。
 - 翻譯預設 `en → zh-TW`，結果經 OpenCC（`s2twp`）轉台灣繁體用語。
@@ -72,7 +73,7 @@ pnpm verify                                    # hygiene + shared + desktop + ui
 ### 桌面版（`echosub-desktop/`）
 
 - `electron/main.cjs`：主程序，負責尋找 Python（`ECHOSUB_PYTHON` / `runtime.json` / 發佈版內建的 `resources/python` / `PYTHON` / `.venv`）、啟動 `uvicorn`、提供本地靜態伺服器與 IPC；`electron/preload.cjs` 暴露 API，型別在 `src/types/electron.d.ts`。
-- 打包時 `electron-builder` 會把整個 `../echosub-api` 以 `extraResources` 帶入（排除 `.env`、`*.db`、`tests/`、venv 等），並帶入 `scripts/build-python-runtime.mjs` 組裝的內建 Python（`python-runtime/`）。**使用者不需自行安裝 Python**：核心功能的依賴須寫在 `requirements-core.txt` 並重新產生 `requirements-desktop.lock`（指令見 `echosub-api/README.md`）；`torch` 等大型選用依賴只寫在 `requirements.txt`，且程式須能在缺少時給出提示。新增後端檔案若不該被打包，記得更新 `package.json` 的 `build.extraResources.filter`。
+- 打包時 `electron-builder` 會把整個 `../echosub-api` 以 `extraResources` 帶入（排除 `.env`、`*.db`、`tests/`、venv 等），並帶入 `scripts/build-python-runtime.mjs` 組裝的內建 Python（`python-runtime/`）。**使用者不需自行安裝 Python**：核心功能的依賴須寫在 `requirements-core.txt` 並執行 `pnpm lock:python`；`torch` 等大型依賴屬於選用元件（`echosub-api/components/`，由 `services/components.py` 在使用者按下按鈕後安裝），程式須能在缺少時給出提示。新增後端檔案若不該被打包，記得更新 `package.json` 的 `build.extraResources.filter`。
 
 ### 共用前端套件（`packages/echosub-shared/`）
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Check,
   Cloud,
@@ -12,6 +12,8 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+
+import { ComponentInstaller } from "./ComponentInstaller";
 
 export type TranslatorBackendType = "local" | "openai" | "anthropic" | "gemini";
 
@@ -40,7 +42,7 @@ export interface AppSettingsPayload {
   auto_summary?: "off" | "queue" | "all";
   /** 舊版後端沒有以下欄位，undefined 視為可用 */
   local_model_available?: boolean;
-  whisper_gpu_available?: boolean | null;
+  whisper_gpu_available?: boolean;
 }
 
 export interface SavedHealthSnapshot {
@@ -340,6 +342,19 @@ function SettingsModalContent({
     };
   }, [apiBaseUrl]);
 
+  // 只更新可用功能，不覆蓋使用者尚未儲存的欄位
+  const refreshCapabilities = useCallback(async () => {
+    try {
+      const res = await fetch(`${apiBaseUrl}/settings`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as AppSettingsPayload;
+      setLocalAvailable(data.local_model_available !== false);
+      setWhisperCpuOnly(data.whisper_gpu_available === false);
+    } catch {
+      // 下次開啟設定時會重新讀取
+    }
+  }, [apiBaseUrl]);
+
   const fetchProviderModels = async (
     target: CloudBackend,
     overrides?: { baseUrl?: string; apiKey?: string },
@@ -551,7 +566,7 @@ function SettingsModalContent({
                   <p className="text-[11px] text-zinc-400">
                     {localAvailable
                       ? "離線免費，需下載權重（建議 8 GB+ VRAM）"
-                      : "此版本未包含離線翻譯元件；想在本機翻譯可改用 Ollama"}
+                      : "需先安裝下方的離線翻譯元件（需 NVIDIA 顯示卡），或改用 Ollama"}
                   </p>
                 </button>
 
@@ -624,6 +639,11 @@ function SettingsModalContent({
                   </p>
                 </button>
               </div>
+
+              <ComponentInstaller
+                apiBaseUrl={apiBaseUrl}
+                onInstalled={refreshCapabilities}
+              />
 
               {/* Mode-specific config */}
               {backend === "local" && (

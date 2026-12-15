@@ -10,6 +10,7 @@
     "desktop:dev": "pnpm --filter echosub-desktop dev",
     "desktop:pack": "pnpm --filter echosub-desktop pack:win",
     "desktop:zip": "pnpm --filter echosub-desktop pack:zip",
+    "lock:python": "node scripts/lock-python.mjs",
     "desktop:smoke": "node scripts/smoke-desktop.mjs",
     "ui:dev": "pnpm --filter echosub-ui dev",
     "verify:hygiene": "node scripts/repo-hygiene.mjs",

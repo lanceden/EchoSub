@@ -4,7 +4,7 @@
  * 用法：node scripts/smoke-desktop.mjs [win-unpacked 目錄]
  */
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,6 +62,14 @@ for name in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140
   });
   if (imports.status !== 0) console.error(imports.stderr || imports.error);
   check(imports.status === 0, "內建 Python 能載入所有核心套件與 VC++ 執行階段");
+
+  const ffmpeg = spawnSync(path.join(appDir, "resources", "python", "python.exe"), ["-s", "-c", [
+    "import subprocess, sys, imageio_ffmpeg",
+    "cmd = [imageio_ffmpeg.get_ffmpeg_exe(), '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=1', '-f', 'lavfi', '-i', 'sine=duration=1', '-c:v', 'libx264', '-c:a', 'aac', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov', '-']",
+    "sys.exit(subprocess.run(cmd, stdout=subprocess.DEVNULL).returncode)",
+  ].join("\n")], { env });
+  check(["THIRD_PARTY_NOTICES.md", "licenses/GPL-3.0.txt"].every((file) => existsSync(path.join(appDir, "resources", file))), "附有第三方授權聲明與 GPL 全文");
+  check(ffmpeg.status === 0, "內附 ffmpeg 能轉碼成 H.264 + AAC");
 
   const pip = spawnSync(path.join(appDir, "resources", "python", "python.exe"), ["-s", "-m", "pip", "--version"], { env });
   check(pip.status === 0, "內建 pip 可用（安裝選用元件需要）");

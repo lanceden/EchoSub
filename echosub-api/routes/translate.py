@@ -1,7 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
-import shutil
 import tempfile
 from urllib.parse import quote, urljoin
 
@@ -19,6 +18,7 @@ from services.srt import (
     parse_subtitles,
     timestamp_to_seconds,
 )
+from services.media_tools import find_ffmpeg
 from services.summarizer import generate_job_summary
 from services.transcriber import WhisperTranscriber
 from services.translator import TranslatorBackend
@@ -330,7 +330,7 @@ async def _stream_ffmpeg_mp4(
     media_file: Path, start_seconds: float = 0.0
 ) -> StreamingResponse:
     """使用 ffmpeg 即時轉成瀏覽器通用的 H.264 + AAC 雙聲道 fMP4 串流（解決 MKV / HEVC / 5.1 無法播放）。"""
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = find_ffmpeg()
     if not ffmpeg_bin:
         raise HTTPException(
             status_code=500, detail="找不到 ffmpeg，無法轉碼播放此影片格式"

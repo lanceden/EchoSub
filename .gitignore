@@ -20,6 +20,7 @@ lib/
 !echosub-desktop/src/lib/
 !packages/echosub-shared/src/lib/
 echosub-desktop/release/
+echosub-desktop/python-runtime/
 echosub-desktop/electron/runtime.json
 echosub-api/echosub.db
 echosub-api/echosub.db-wal

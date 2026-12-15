@@ -37,7 +37,9 @@ EchoSub/
 
 ### 桌面版（`echosub-desktop`，推薦）
 
-先安裝後端 Python 依賴與前端依賴（需要 Node.js 22+、pnpm 11、Python 3.11+；Whisper 辨識與 `.mkv` 相容串流需系統有 `ffmpeg`）。前端子專案是 pnpm workspace，**只要在專案根目錄執行一次 `pnpm install`**：
+**一般使用者**：從 [Releases](https://github.com/lanceden/EchoSub/releases) 下載 `EchoSub-Desktop-win-x64-*.zip`，解壓縮後點兩下 `EchoSub.exe` 即可，**不需安裝 Python 或輸入任何指令**。發佈版內含字幕抓取、雲端／Ollama 翻譯與 Whisper（CPU）所需元件；本機離線翻譯模型與 Whisper GPU 加速目前需從原始碼執行。播放 `.mkv` 等需轉碼的格式時，系統需有 `ffmpeg`。
+
+**從原始碼執行或打包**：先安裝後端 Python 依賴與前端依賴（需要 Node.js 22+、pnpm 11、Python 3.11+；Whisper 辨識與 `.mkv` 相容串流需系統有 `ffmpeg`）。前端子專案是 pnpm workspace，**只要在專案根目錄執行一次 `pnpm install`**：
 
 ```bash
 cd echosub-api
@@ -56,7 +58,12 @@ pnpm desktop:dev
 
 # 打包 Windows 執行檔（產出 echosub-desktop/release/win-unpacked/EchoSub.exe）
 pnpm desktop:pack
+
+# 驗證打包後的 EchoSub.exe 在沒有系統 Python 時也能啟動後端
+pnpm desktop:smoke
 ```
+
+打包時會自動下載固定版本的 Python 並安裝核心套件（首次約需下載 150 MB，之後沿用），放進發佈包的 `resources/python`。若要讓打包版改用自己的 Python 環境（例如已安裝 `torch` 以使用離線翻譯模型或 GPU），請設定環境變數 `ECHOSUB_PYTHON` 為該環境的 `python.exe`。
 
 打包後可執行以下指令在 Windows 桌面建立捷徑，之後**點兩下桌面圖示即可直接啟動**（自動在背景拉起並回收 `echosub-api`，無需手動開終端機）：
 

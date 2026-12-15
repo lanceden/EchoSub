@@ -8,6 +8,7 @@ from typing import Any, Literal
 from opencc import OpenCC
 
 from config import Settings
+from services.capabilities import LOCAL_MODEL_UNAVAILABLE_MESSAGE, local_model_available
 
 logger = logging.getLogger(__name__)
 
@@ -310,6 +311,8 @@ class LocalTransformersTranslator(TranslatorBackend):
         return self.settings.local_model_id
 
     def _load_sync(self) -> None:
+        if not local_model_available():
+            raise RuntimeError(LOCAL_MODEL_UNAVAILABLE_MESSAGE)
         import torch
         from transformers import AutoModelForCausalLM, AutoProcessor, AutoTokenizer
 

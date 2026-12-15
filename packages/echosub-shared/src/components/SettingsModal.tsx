@@ -38,6 +38,9 @@ export interface AppSettingsPayload {
   target_lang: string;
   preload_on_startup: boolean;
   auto_summary?: "off" | "queue" | "all";
+  /** 舊版後端沒有以下欄位，undefined 視為可用 */
+  local_model_available?: boolean;
+  whisper_gpu_available?: boolean | null;
 }
 
 export interface SavedHealthSnapshot {
@@ -279,6 +282,8 @@ function SettingsModalContent({
   const [preloadOnStartup, setPreloadOnStartup] = useState(false);
   const [autoSummary, setAutoSummary] = useState<"off" | "queue" | "all">("off");
   const [loadNow, setLoadNow] = useState(true);
+  const [localAvailable, setLocalAvailable] = useState(true);
+  const [whisperCpuOnly, setWhisperCpuOnly] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -290,7 +295,14 @@ function SettingsModalContent({
       })
       .then((data) => {
         if (cancelled) return;
-        setBackend(data.translator_backend);
+        const canUseLocal = data.local_model_available !== false;
+        setLocalAvailable(canUseLocal);
+        setWhisperCpuOnly(data.whisper_gpu_available === false);
+        setBackend(
+          data.translator_backend === "local" && !canUseLocal
+            ? "openai"
+            : data.translator_backend,
+        );
         setLocalModelId(data.local_model_id);
         setOpenaiBaseUrl(data.openai_base_url);
         setOpenaiKeyPreview(data.openai_api_key_preview || "");
@@ -520,7 +532,8 @@ function SettingsModalContent({
                 <button
                   type="button"
                   onClick={() => setBackend("local")}
-                  className={`flex flex-col items-start gap-1.5 rounded-xl border p-3.5 text-left transition ${
+                  disabled={!localAvailable}
+                  className={`flex flex-col items-start gap-1.5 rounded-xl border p-3.5 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
                     backend === "local"
                       ? "border-teal-400/60 bg-teal-500/15 text-white"
                       : "border-white/10 bg-zinc-900/70 text-zinc-300 hover:border-white/20"
@@ -536,7 +549,9 @@ function SettingsModalContent({
                     )}
                   </div>
                   <p className="text-[11px] text-zinc-400">
-                    離線免費，需下載權重（建議 8 GB+ VRAM）
+                    {localAvailable
+                      ? "離線免費，需下載權重（建議 8 GB+ VRAM）"
+                      : "此版本未包含離線翻譯元件；想在本機翻譯可改用 Ollama"}
                   </p>
                 </button>
 
@@ -986,6 +1001,8 @@ function SettingsModalContent({
 
                 <p className="sm:col-span-3 text-[11px] text-zinc-500">
                   Whisper 僅於影片沒有現成字幕或開啟本地影音檔時才會延遲下載與載入，平常不佔 VRAM。
+                  {whisperCpuOnly &&
+                    "目前以 CPU 辨識語音，速度較慢，建議選用 small 或 base。"}
                 </p>
               </div>
 

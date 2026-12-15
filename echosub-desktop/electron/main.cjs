@@ -143,12 +143,21 @@ function resolveApiDir() {
   return null;
 }
 
+/** 發佈版隨附的 Python（scripts/build-python-runtime.mjs 產生），使用者不需自行安裝。 */
+function bundledPythonPath() {
+  if (!process.resourcesPath) return null;
+  return process.platform === "win32"
+    ? path.join(process.resourcesPath, "python", "python.exe")
+    : path.join(process.resourcesPath, "python", "bin", "python3");
+}
+
 function resolvePythonExecutable(apiDir) {
   const runtimeCfg = readRuntimeConfig();
   const candidates = [
     process.env.ECHOSUB_PYTHON,
-    process.env.PYTHON,
     runtimeCfg.pythonPath,
+    bundledPythonPath(),
+    process.env.PYTHON,
     apiDir ? path.join(apiDir, ".venv", "Scripts", "python.exe") : null,
     apiDir ? path.join(apiDir, "venv", "Scripts", "python.exe") : null,
     apiDir ? path.join(apiDir, ".venv", "bin", "python") : null,
@@ -277,6 +286,18 @@ async function ensureBackendRunning() {
   const pythonExe = resolvePythonExecutable(apiDir);
   pushBackendLog(`[EchoSub] 正在背景啟動後端：${pythonExe} (cwd=${apiDir}, port=${apiPort})`);
 
+  const env = {
+    ...process.env,
+    PYTHONIOENCODING: "utf-8",
+    PYTHONUNBUFFERED: "1",
+  };
+  if (pythonExe === bundledPythonPath()) {
+    // 與使用者電腦上的 Python 完全隔離，避免載入不相容的套件
+    delete env.PYTHONHOME;
+    delete env.PYTHONPATH;
+    env.PYTHONNOUSERSITE = "1";
+  }
+
   const child = spawn(
     pythonExe,
     ["-m", "uvicorn", "main:app", "--host", API_HOST, "--port", String(apiPort)],
@@ -284,11 +305,7 @@ async function ensureBackendRunning() {
       cwd: apiDir,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        PYTHONIOENCODING: "utf-8",
-        PYTHONUNBUFFERED: "1",
-      },
+      env,
     },
   );
 

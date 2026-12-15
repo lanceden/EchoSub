@@ -127,7 +127,7 @@ export default function ManualModal({
           </nav>
 
           {/* Content */}
-          <div className="min-h-0 flex-1 overflow-y-auto p-5 text-xs leading-relaxed text-zinc-300 space-y-4">
+          <div className="min-h-0 flex-1 overflow-y-auto p-5 text-xs leading-relaxed text-zinc-300 space-y-4 select-text">
             {activeSection === "quickstart" && (
               <>
                 <h3 className="text-base font-semibold text-white">

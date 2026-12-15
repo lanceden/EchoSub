@@ -31,14 +31,16 @@ interface ComponentInstallerProps {
   modelDownloaded: boolean;
 }
 
-const COMPONENT_TEXT: Record<ComponentId, { title: string; desc: string }> = {
+const COMPONENT_TEXT: Record<ComponentId, { title: string; desc: string; install: string }> = {
   "whisper-gpu": {
     title: "語音辨識 GPU 加速",
     desc: "讓 Whisper 使用 NVIDIA 顯示卡，大幅縮短長片辨識時間",
+    install: "下載並安裝",
   },
   "local-model": {
     title: "離線翻譯元件",
-    desc: "啟用「本機離線模型」，並包含語音辨識 GPU 加速",
+    desc: "執行「本機離線模型」所需的程式，並包含語音辨識 GPU 加速",
+    install: "安裝執行程式",
   },
 };
 
@@ -146,11 +148,14 @@ export function ComponentInstaller({
                 <div className="text-xs text-zinc-100">{text.title}</div>
                 <p className="text-[11px] text-zinc-400">
                   {text.desc}
-                  {item.id === "local-model" &&
-                    (modelDownloaded
-                      ? "；翻譯模型已在電腦裡，不需重新下載"
-                      : "；翻譯模型另於首次使用時下載")}
                 </p>
+                {canInstall && item.id === "local-model" && (
+                  <p className="text-[11px] text-teal-200/90">
+                    {modelDownloaded
+                      ? "翻譯模型已在電腦裡，只需下載執行程式（PyTorch）"
+                      : "需下載執行程式（PyTorch）；翻譯模型另於首次使用時下載"}
+                  </p>
+                )}
                 {canInstall && (
                   <p className="text-[11px] text-zinc-500">
                     下載約 {formatSize(item.download_mb)}，安裝後佔用約{" "}
@@ -169,7 +174,7 @@ export function ComponentInstaller({
                     className="flex items-center gap-1.5 rounded-lg border border-teal-400/40 bg-teal-500/15 px-3 py-1.5 text-[11px] font-medium text-teal-200 outline-none transition hover:bg-teal-500/25 focus:ring-2 focus:ring-teal-300 disabled:opacity-50"
                   >
                     <HardDriveDownload className="h-3.5 w-3.5" />
-                    {item.state === "outdated" ? "重新安裝" : "下載並安裝"}
+                    {item.state === "outdated" ? "重新安裝" : text.install}
                   </button>
                 )}
                 {item.state === "installing" && (

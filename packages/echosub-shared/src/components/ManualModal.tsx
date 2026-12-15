@@ -177,6 +177,16 @@ export default function ManualModal({
                       <code className="text-teal-300">Qwen/Qwen3-4B</code> 或{" "}
                       <code className="text-teal-300">tencent/HY-MT1.5-7B</code>。
                     </p>
+                    {isDesktop && (
+                      <>
+                        <p>
+                          桌面版首次使用前，需先在「設定」→「<strong>選用元件</strong>」的「離線翻譯元件」按「<strong>安裝執行程式</strong>」（PyTorch，下載約 2.7 GB，需 NVIDIA 顯示卡）。這是執行模型的程式，不是翻譯模型；模型已在電腦裡時不會重新下載。
+                        </p>
+                        <p>
+                          已用 Ollama 下載 HY-MT 的話不需安裝，請改選下方的「OpenAI / Ollama 相容 API」。
+                        </p>
+                      </>
+                    )}
                   </div>
                   <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-1">
                     <h4 className="font-semibold text-white">2. OpenAI / Ollama / Gemini（openai）</h4>
@@ -214,7 +224,7 @@ export default function ManualModal({
                 </h3>
                 <ul className="list-disc space-y-2.5 pl-5">
                   <li>
-                    <strong className="text-white">線上影片網址</strong>：貼上 YouTube、ok.ru、Bilibili、Vimeo 等連結，優先抓取現成字幕；若影片無字幕，會自動啟動本地 Whisper 進行語音辨識。
+                    <strong className="text-white">線上影片網址</strong>：貼上 YouTube、ok.ru、Bilibili、Vimeo 等連結，優先抓取現成字幕；若影片無字幕，會自動啟動本地 Whisper 進行語音辨識。{isDesktop && "有 NVIDIA 顯示卡時，可在「設定」→「選用元件」安裝「語音辨識 GPU 加速」。"}
                   </li>
                   <li>
                     <strong className="text-white">本地影片 / 音檔（Whisper）</strong>：支援 `.mp4`、`.mkv`、`.webm`、`.mov`、`.mp3`、`.wav` 等格式。
@@ -333,9 +343,21 @@ export default function ManualModal({
                   <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-1">
                     <h4 className="font-semibold text-white">顯示「後端未連線」或「Demo 模式」？</h4>
                     <p>
-                      請確認本機 <code className="text-teal-300">echosub-api</code> 已啟動（根目錄執行 <code className="text-teal-300">pnpm all</code> 或 <code className="text-teal-300">pnpm backend</code>）；桌面版可點擊頂部「重啟後端」。
+                      {isDesktop ? (
+                        <>後端會隨 EchoSub 自動啟動，請點擊頂部「重啟後端」；仍無法連線時，點「開啟 log 資料夾」查看 <code className="text-teal-300">backend.log</code>。</>
+                      ) : (
+                        <>請確認本機 <code className="text-teal-300">echosub-api</code> 已啟動（根目錄執行 <code className="text-teal-300">pnpm all</code> 或 <code className="text-teal-300">pnpm backend</code>）。</>
+                      )}
                     </p>
                   </div>
+                  {isDesktop && (
+                    <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-1">
+                      <h4 className="font-semibold text-white">翻譯模型已在電腦裡，為什麼還要下載？</h4>
+                      <p>
+                        「安裝執行程式」下載的是執行模型所需的 PyTorch，不是翻譯模型，已下載的模型會直接使用。若改用 Ollama 則不需安裝，因為 Ollama 已內附執行模型的程式。
+                      </p>
+                    </div>
+                  )}
                   <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-1">
                     <h4 className="font-semibold text-white">沒有獨立顯卡或 VRAM 不足？</h4>
                     <p>

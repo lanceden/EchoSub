@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | **低階顯卡／無獨顯／想省空間（首選）** | **Ollama `ali6parmak/hy-mt1.5:1.8b`**（1.1 GB） | `ollama pull ali6parmak/hy-mt1.5:1.8b` → 設定選「OpenAI / Ollama 相容 API」，Base URL `http://localhost:11434/v1`、API Key `ollama`、模型填 `ali6parmak/hy-mt1.5:1.8b` |
 | 8 GB 以上 VRAM，想要用字精簡 | Ollama `qwen3:8b`（5.2 GB） | 同上，模型填 `qwen3:8b`，並**勾選「關閉模型思考」** |
-| 有 8 GB 獨顯、不想裝 Ollama | 本機 `tencent/HY-MT1.5-1.8B`（預設，約 3.6 GB） | 設定選「本機離線模型」即可（首次啟動會下載權重） |
+| 有 8 GB 獨顯、不想裝 Ollama | 本機 `tencent/HY-MT1.5-1.8B`（預設，約 3.6 GB） | 桌面版先在「設定」→「選用元件」安裝執行程式，再選「本機離線模型」（首次使用會下載權重） |
 | 有自架伺服器或雲端 API | 通用大模型（如 Qwen3 系列、Claude、Gemini） | 品質最好，速度取決於伺服器負載 |
 
 **不推薦**：Ollama `translategemma:4b`。它能正常運作，但檔案是 HY-MT 1.8B 的三倍大（3.3 GB），口語句子的誤譯也比較多。

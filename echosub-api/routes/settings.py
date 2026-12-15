@@ -17,7 +17,11 @@ from config import (
     load_settings,
     write_env_file,
 )
-from services.capabilities import local_model_available, whisper_gpu_available
+from services.capabilities import (
+    local_model_available,
+    local_model_downloaded,
+    whisper_gpu_available,
+)
 from services.transcriber import WhisperTranscriber
 from services.translator import TranslatorBackend, create_translator
 
@@ -66,10 +70,11 @@ def _mask_api_key(key: str) -> str:
     return f"{cleaned[:3]}...{cleaned[-3:]}"
 
 
-async def _capabilities() -> dict:
+async def _capabilities(local_model_id: str) -> dict:
     """選用元件的可用狀態，供設定視窗標示。"""
     return {
         "local_model_available": local_model_available(),
+        "local_model_downloaded": await asyncio.to_thread(local_model_downloaded, local_model_id),
         "whisper_gpu_available": await asyncio.to_thread(whisper_gpu_available),
     }
 
@@ -105,7 +110,7 @@ def _serialize_settings(settings: Settings, env_file: Path) -> dict:
 async def get_app_settings(request: Request):
     env_file = _get_env_file(request)
     settings = load_settings(env_file) if env_file != ENV_FILE else get_settings()
-    return {**_serialize_settings(settings, env_file), **await _capabilities()}
+    return {**_serialize_settings(settings, env_file), **await _capabilities(settings.local_model_id)}
 
 
 @router.post("/settings")

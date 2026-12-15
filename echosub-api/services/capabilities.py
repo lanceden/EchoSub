@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import importlib.util
+import json
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -26,6 +27,31 @@ def _is_installed(module: str) -> bool:
 def local_model_available() -> bool:
     """是否能執行本機離線翻譯模型（只檢查是否安裝，不實際載入 torch）。"""
     return _is_installed("torch") and _is_installed("transformers")
+
+
+def local_model_downloaded(model_id: str) -> bool:
+    """翻譯模型的權重是否已完整存在於 Hugging Face 快取（只看檔案，不連網也不下載）。"""
+    if Path(model_id).is_dir():
+        return True
+    try:
+        from huggingface_hub import try_to_load_from_cache
+
+        def cached(filename: str) -> str | None:
+            path = try_to_load_from_cache(model_id, filename)
+            return path if isinstance(path, str) else None
+
+        if not cached("config.json"):
+            return False
+        if cached("model.safetensors"):
+            return True
+        # 大型模型會分成多個檔案，需全部到齊才算下載完成
+        index = cached("model.safetensors.index.json")
+        if not index:
+            return False
+        shards = set(json.loads(Path(index).read_text(encoding="utf-8"))["weight_map"].values())
+        return bool(shards) and all(cached(name) for name in shards)
+    except Exception:
+        return False
 
 
 def _cublas_candidates() -> list[str]:

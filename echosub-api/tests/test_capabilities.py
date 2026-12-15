@@ -92,6 +92,7 @@ def test_local_translator_reports_missing_components(monkeypatch):
 def test_settings_reports_capabilities(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_routes, "local_model_available", lambda: False)
     monkeypatch.setattr(settings_routes, "whisper_gpu_available", lambda: False)
+    monkeypatch.setattr(settings_routes, "local_model_downloaded", lambda _model_id: True)
     app = FastAPI()
     app.state.env_file = tmp_path / ".env"
     app.include_router(settings_routes.router)
@@ -100,3 +101,34 @@ def test_settings_reports_capabilities(tmp_path, monkeypatch):
 
     assert data["local_model_available"] is False
     assert data["whisper_gpu_available"] is False
+    assert data["local_model_downloaded"] is True
+
+
+def _fake_hub(monkeypatch, files):
+    hub = types.SimpleNamespace(
+        try_to_load_from_cache=lambda _model_id, filename: files.get(filename)
+    )
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+
+
+def test_local_model_downloaded_single_file(monkeypatch):
+    _fake_hub(monkeypatch, {"config.json": "c"})
+    assert capabilities.local_model_downloaded("org/model") is False
+
+    _fake_hub(monkeypatch, {"config.json": "c", "model.safetensors": "w"})
+    assert capabilities.local_model_downloaded("org/model") is True
+
+
+def test_local_model_downloaded_requires_every_shard(monkeypatch, tmp_path):
+    index = tmp_path / "index.json"
+    index.write_text('{"weight_map": {"a": "1.safetensors", "b": "2.safetensors"}}', encoding="utf-8")
+    files = {
+        "config.json": "c",
+        "model.safetensors.index.json": str(index),
+        "1.safetensors": "w",
+    }
+    _fake_hub(monkeypatch, files)
+    assert capabilities.local_model_downloaded("org/model") is False
+
+    _fake_hub(monkeypatch, {**files, "2.safetensors": "w"})
+    assert capabilities.local_model_downloaded("org/model") is True

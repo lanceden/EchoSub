@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   Cloud,
@@ -42,6 +42,7 @@ export interface AppSettingsPayload {
   auto_summary?: "off" | "queue" | "all";
   /** 舊版後端沒有以下欄位，undefined 視為可用 */
   local_model_available?: boolean;
+  local_model_downloaded?: boolean;
   whisper_gpu_available?: boolean;
 }
 
@@ -286,6 +287,9 @@ function SettingsModalContent({
   const [loadNow, setLoadNow] = useState(true);
   const [localAvailable, setLocalAvailable] = useState(true);
   const [whisperCpuOnly, setWhisperCpuOnly] = useState(false);
+  const [downloadedModelId, setDownloadedModelId] = useState<string | null>(null);
+  const [canInstallLocal, setCanInstallLocal] = useState(false);
+  const componentsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -299,6 +303,7 @@ function SettingsModalContent({
         if (cancelled) return;
         const canUseLocal = data.local_model_available !== false;
         setLocalAvailable(canUseLocal);
+        setDownloadedModelId(data.local_model_downloaded ? data.local_model_id : null);
         setWhisperCpuOnly(data.whisper_gpu_available === false);
         setBackend(
           data.translator_backend === "local" && !canUseLocal
@@ -349,11 +354,27 @@ function SettingsModalContent({
       if (!res.ok) return;
       const data = (await res.json()) as AppSettingsPayload;
       setLocalAvailable(data.local_model_available !== false);
+      setDownloadedModelId(data.local_model_downloaded ? data.local_model_id : null);
       setWhisperCpuOnly(data.whisper_gpu_available === false);
     } catch {
       // 下次開啟設定時會重新讀取
     }
   }, [apiBaseUrl]);
+
+  const modelDownloaded = downloadedModelId !== null && downloadedModelId === localModelId.trim();
+
+  const handleLocalCardClick = () => {
+    if (localAvailable) {
+      setBackend("local");
+      return;
+    }
+    // 尚未安裝元件：帶使用者到安裝按鈕，由使用者自行決定是否下載
+    const row = componentsRef.current?.querySelector<HTMLElement>(
+      '[data-component="local-model"]',
+    );
+    row?.scrollIntoView({ behavior: "smooth", block: "center" });
+    row?.querySelector<HTMLElement>("[data-install]")?.focus({ preventScroll: true });
+  };
 
   const fetchProviderModels = async (
     target: CloudBackend,
@@ -546,8 +567,8 @@ function SettingsModalContent({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <button
                   type="button"
-                  onClick={() => setBackend("local")}
-                  disabled={!localAvailable}
+                  onClick={handleLocalCardClick}
+                  disabled={!localAvailable && !canInstallLocal}
                   className={`flex flex-col items-start gap-1.5 rounded-xl border p-3.5 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
                     backend === "local"
                       ? "border-teal-400/60 bg-teal-500/15 text-white"
@@ -562,11 +583,22 @@ function SettingsModalContent({
                     {backend === "local" && (
                       <Check className="h-4 w-4 text-teal-400" />
                     )}
+                    {!localAvailable && canInstallLocal && (
+                      <span className="rounded-full border border-amber-400/40 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-200">
+                        需安裝元件
+                      </span>
+                    )}
                   </div>
                   <p className="text-[11px] text-zinc-400">
                     {localAvailable
-                      ? "離線免費，需下載權重（建議 8 GB+ VRAM）"
-                      : "需先安裝下方的離線翻譯元件（需 NVIDIA 顯示卡），或改用 Ollama"}
+                      ? modelDownloaded
+                        ? "離線免費，模型已下載（建議 8 GB+ VRAM）"
+                        : "離線免費，需下載權重（建議 8 GB+ VRAM）"
+                      : canInstallLocal
+                        ? modelDownloaded
+                          ? "模型已下載，只缺離線翻譯元件，點此前往安裝"
+                          : "需安裝離線翻譯元件，點此前往安裝"
+                        : "需 NVIDIA 顯示卡與離線翻譯元件；想在本機翻譯可改用 Ollama"}
                   </p>
                 </button>
 
@@ -640,10 +672,14 @@ function SettingsModalContent({
                 </button>
               </div>
 
-              <ComponentInstaller
-                apiBaseUrl={apiBaseUrl}
-                onInstalled={refreshCapabilities}
-              />
+              <div ref={componentsRef} className="empty:hidden">
+                <ComponentInstaller
+                  apiBaseUrl={apiBaseUrl}
+                  onInstalled={refreshCapabilities}
+                  onLocalModelListed={setCanInstallLocal}
+                  modelDownloaded={modelDownloaded}
+                />
+              </div>
 
               {/* Mode-specific config */}
               {backend === "local" && (
@@ -678,7 +714,9 @@ function SettingsModalContent({
                     />
                     <p className="flex items-center gap-1.5 text-[11px] text-zinc-400">
                       <HardDriveDownload className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                      預設 HY-MT1.5-1.8B 約 3.6 GB，僅在確認儲存或開始翻譯時才會下載。
+                      {modelDownloaded
+                        ? "此模型已在電腦裡，不需重新下載。"
+                        : "預設 HY-MT1.5-1.8B 約 3.6 GB，僅在確認儲存或開始翻譯時才會下載。"}
                     </p>
                   </div>
 

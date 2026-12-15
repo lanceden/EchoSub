@@ -25,6 +25,10 @@ interface ComponentInstallerProps {
   apiBaseUrl: string;
   /** 元件安裝完成時呼叫，讓設定視窗重新讀取可用功能 */
   onInstalled: () => void;
+  /** 回報離線翻譯元件是否列在此區塊，讓「本機離線模型」卡片能引導使用者過來 */
+  onLocalModelListed: (listed: boolean) => void;
+  /** 翻譯模型是否已在電腦裡，已下載時不再提示需要另外下載 */
+  modelDownloaded: boolean;
 }
 
 const COMPONENT_TEXT: Record<ComponentId, { title: string; desc: string }> = {
@@ -34,7 +38,7 @@ const COMPONENT_TEXT: Record<ComponentId, { title: string; desc: string }> = {
   },
   "local-model": {
     title: "離線翻譯元件",
-    desc: "啟用「本機離線模型」，並包含語音辨識 GPU 加速；翻譯模型另於首次使用時下載",
+    desc: "啟用「本機離線模型」，並包含語音辨識 GPU 加速",
   },
 };
 
@@ -45,7 +49,12 @@ function formatSize(mb: number): string {
   return mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`;
 }
 
-export function ComponentInstaller({ apiBaseUrl, onInstalled }: ComponentInstallerProps) {
+export function ComponentInstaller({
+  apiBaseUrl,
+  onInstalled,
+  onLocalModelListed,
+  modelDownloaded,
+}: ComponentInstallerProps) {
   const [data, setData] = useState<ComponentsPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<ComponentId | null>(null);
@@ -57,6 +66,14 @@ export function ComponentInstaller({ apiBaseUrl, onInstalled }: ComponentInstall
       installingRef.current =
         next.components.find((item) => item.state === "installing")?.id ?? null;
       setData(next);
+      onLocalModelListed(
+        next.supported &&
+          next.components.some(
+            (item) =>
+              item.id === "local-model" &&
+              (item.state !== "not_installed" || next.gpu_present),
+          ),
+      );
       if (
         previous &&
         next.components.some((item) => item.id === previous && item.state === "installed")
@@ -64,7 +81,7 @@ export function ComponentInstaller({ apiBaseUrl, onInstalled }: ComponentInstall
         onInstalled();
       }
     },
-    [onInstalled],
+    [onInstalled, onLocalModelListed],
   );
 
   const refresh = useCallback(async () => {
@@ -123,11 +140,17 @@ export function ComponentInstaller({ apiBaseUrl, onInstalled }: ComponentInstall
         const text = COMPONENT_TEXT[item.id];
         const canInstall = item.state === "not_installed" || item.state === "outdated";
         return (
-          <div key={item.id} className="space-y-2" data-component={item.id}>
+          <div key={item.id} className="scroll-mt-4 space-y-2" data-component={item.id}>
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-xs text-zinc-100">{text.title}</div>
-                <p className="text-[11px] text-zinc-400">{text.desc}</p>
+                <p className="text-[11px] text-zinc-400">
+                  {text.desc}
+                  {item.id === "local-model" &&
+                    (modelDownloaded
+                      ? "；翻譯模型已在電腦裡，不需重新下載"
+                      : "；翻譯模型另於首次使用時下載")}
+                </p>
                 {canInstall && (
                   <p className="text-[11px] text-zinc-500">
                     下載約 {formatSize(item.download_mb)}，安裝後佔用約{" "}
@@ -140,9 +163,10 @@ export function ComponentInstaller({ apiBaseUrl, onInstalled }: ComponentInstall
                 {canInstall && (
                   <button
                     type="button"
+                    data-install
                     disabled={installing}
                     onClick={() => void send(`${item.id}/install`, "POST")}
-                    className="flex items-center gap-1.5 rounded-lg border border-teal-400/40 bg-teal-500/15 px-3 py-1.5 text-[11px] font-medium text-teal-200 transition hover:bg-teal-500/25 disabled:opacity-50"
+                    className="flex items-center gap-1.5 rounded-lg border border-teal-400/40 bg-teal-500/15 px-3 py-1.5 text-[11px] font-medium text-teal-200 outline-none transition hover:bg-teal-500/25 focus:ring-2 focus:ring-teal-300 disabled:opacity-50"
                   >
                     <HardDriveDownload className="h-3.5 w-3.5" />
                     {item.state === "outdated" ? "重新安裝" : "下載並安裝"}

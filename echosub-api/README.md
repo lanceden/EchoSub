@@ -16,10 +16,11 @@ uvicorn main:app --reload --port 8000
 
 - `requirements-core.txt`：核心依賴。
 - `requirements.txt`：核心依賴加上本機離線翻譯模型。
-- `requirements-desktop.lock`：桌面版內建 Python 使用的鎖定版本（含雜湊）。變更 `requirements-core.txt` 後需以 [uv](https://docs.astral.sh/uv/) 重新產生：
+- `requirements-desktop.txt`：核心依賴加上桌面版需隨附的 VC++ 執行階段。
+- `requirements-desktop.lock`：桌面版內建 Python 使用的鎖定版本（含雜湊）。變更 `requirements-core.txt` 或 `requirements-desktop.txt` 後需以 [uv](https://docs.astral.sh/uv/) 重新產生：
 
 ```bash
-uv pip compile requirements-core.txt --python-version 3.12 --python-platform x86_64-pc-windows-msvc --only-binary :all: --generate-hashes --custom-compile-command "見 echosub-api/README.md" -o requirements-desktop.lock
+uv pip compile requirements-desktop.txt --python-version 3.12 --python-platform x86_64-pc-windows-msvc --only-binary :all: --generate-hashes --custom-compile-command "見 echosub-api/README.md" -o requirements-desktop.lock
 ```
 
 加上 `--upgrade` 可更新所有套件；YouTube 抓取失效時，通常需要更新 `yt-dlp`。

@@ -44,11 +44,24 @@ let child;
 let failed = false;
 try {
   const modules = "fastapi, uvicorn, openai, opencc, yt_dlp, youtube_transcript_api, av, ctranslate2, faster_whisper";
-  const imports = spawnSync(path.join(appDir, "resources", "python", "python.exe"), ["-s", "-c", `import ${modules}`], {
-    env, encoding: "utf8",
+  // 電腦上若已裝 VC++ 執行階段，缺檔也不會出錯，所以直接檢查載入的是不是隨附的那份
+  const script = `
+import ctypes, os, sys
+import ${modules}
+get_path = ctypes.WinDLL("kernel32").GetModuleFileNameW
+get_path.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32]
+for name in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+    buffer = ctypes.create_unicode_buffer(1024)
+    get_path(ctypes.WinDLL(name)._handle, buffer, 1024)
+    loaded = os.path.normcase(os.path.realpath(buffer.value))
+    if not loaded.startswith(os.path.normcase(os.path.realpath(sys.prefix))):
+        sys.exit(f"{name} 載入自系統而非內建版本：{loaded}")
+`;
+  const imports = spawnSync(path.join(appDir, "resources", "python", "python.exe"), ["-s", "-c", script], {
+    env: { ...env, PYTHONIOENCODING: "utf-8" }, encoding: "utf8",
   });
   if (imports.status !== 0) console.error(imports.stderr || imports.error);
-  check(imports.status === 0, "內建 Python 能載入所有核心套件");
+  check(imports.status === 0, "內建 Python 能載入所有核心套件與 VC++ 執行階段");
 
   child = spawn(path.join(appDir, "EchoSub.exe"), [`--user-data-dir=${path.join(tempDir, "profile")}`], { env, stdio: "ignore" });
   const deadline = Date.now() + START_TIMEOUT_MS;

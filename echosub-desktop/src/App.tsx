@@ -52,7 +52,7 @@ import {
 import type { OpenMediaResult, SiblingSrtInfo } from "@/types/electron";
 
 const API_BASE_URL =
-  window.echosubDesktop?.apiUrl ?? "http://127.0.0.1:8000";
+  window.echosubDesktop?.apiUrl ?? "http://127.0.0.1:41736";
 const STORAGE_KEY = "echosub.desktop.activeJob.v1";
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const SIDEBAR_STORAGE_KEY = "echosub.desktop.sidebarOpen.v1";
@@ -490,6 +490,11 @@ export default function App() {
         return null;
       }
       const data = (await res.json()) as Omit<BackendHealth, "online">;
+      // 埠可能被其他服務佔用：沒有 EchoSub 的欄位就視為未連線
+      if (data.model_status === undefined) {
+        setHealth(null);
+        return null;
+      }
       const next: BackendHealth = { online: true, ...data };
       setHealth(next);
       return next;

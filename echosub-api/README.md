@@ -29,7 +29,7 @@ uvicorn main:app --reload --port 8000
 
 ## API 端點
 
-- `GET /health`：回傳服務狀態、翻譯後端、翻譯模型與 Whisper 模型。
+- `GET /health`：回傳識別欄位 `app`（固定為 `"echosub"`，桌面版與擴充套件用來確認埠上的服務是 EchoSub）、服務狀態、翻譯後端、翻譯模型與 Whisper 模型。
 - `GET /jobs` / `GET /jobs/latest` / `GET /jobs/by_url` / `GET /jobs/{job_id}`：查詢 SQLite 翻譯歷史紀錄與單筆任務快照（含 `can_resume` 與已翻譯 `cues`）。
 - `GET /jobs/{job_id}/stream?from_index=0`：訂閱任務 NDJSON 串流，支援從指定句數補送。
 - `POST /jobs/{job_id}/resume`：從中斷、取消或重啟時的句數斷點續譯，不重跑 Whisper 與已完成句子。

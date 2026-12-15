@@ -176,6 +176,7 @@ def health_check():
     env_file: Path = getattr(app.state, "env_file", ENV_FILE)
     translator = getattr(app.state, "translator", None)
     return {
+        "app": "echosub",  # 桌面版與擴充套件用來辨識後端，勿移除
         "status": "ok",
         "configured": is_configured(env_file),
         "backend": translator.backend_name if translator else current_settings.translator_backend,

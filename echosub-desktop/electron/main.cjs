@@ -2,11 +2,19 @@ const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
 const { spawn, execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
+const net = require("node:net");
 const path = require("node:path");
 
 const API_HOST = "127.0.0.1";
-const API_PORT = Number(process.env.ECHOSUB_API_PORT || 8000);
-const API_BASE_URL = `http://${API_HOST}:${API_PORT}`;
+/**
+ * 桌面版後端的候選埠，依序嘗試。避開開發者常用的 8000；41735 是下方的靜態伺服器。
+ * 變更時需同步 echosub-extension 的 manifest.json（host_permissions）與 background.js。
+ */
+const API_PORT_CANDIDATES = [41736, 41737, 41738, 41739, 41740];
+/** 手動啟動的後端（pnpm backend）所用的埠：只沿用既有的 EchoSub，不在此啟動新後端。 */
+const API_PORT_MANUAL = 8000;
+/** 使用者以 ECHOSUB_API_PORT 明確指定時只用該埠，被佔用就報錯，不自動更換。 */
+const API_PORT_OVERRIDE = parsePort(process.env.ECHOSUB_API_PORT);
 const STATIC_PORT_PREFERRED = 41735;
 
 const MEDIA_EXTENSIONS = new Set([
@@ -45,6 +53,16 @@ let staticServer = null;
 let backendProcess = null;
 let backendManagedByApp = false;
 let backendLogs = [];
+let apiPort = API_PORT_OVERRIDE ?? API_PORT_CANDIDATES[0];
+
+function parsePort(value) {
+  const port = Number(value);
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : null;
+}
+
+function apiBaseUrl() {
+  return `http://${API_HOST}:${apiPort}`;
+}
 let pendingOpenFile = null;
 
 function pushBackendLog(chunk) {
@@ -143,23 +161,110 @@ function resolvePythonExecutable(apiDir) {
   return process.platform === "win32" ? "python" : "python3";
 }
 
-function checkBackendHealth(timeoutMs = 1200) {
+/** 確認埠上的服務真的是 EchoSub，而不只是「有東西回應 /health」。 */
+function isEchoSubBackend(port, timeoutMs = 1200) {
   return new Promise((resolve) => {
-    const req = http.get(`${API_BASE_URL}/health`, (res) => {
-      res.resume();
-      resolve(res.statusCode >= 200 && res.statusCode < 500);
+    const req = http.get(`http://${API_HOST}:${port}/health`, (res) => {
+      let body = "";
+      res.setEncoding("utf-8");
+      res.on("data", (chunk) => {
+        body += chunk;
+        if (body.length > 65536) req.destroy();
+      });
+      res.on("end", () => {
+        try {
+          const data = JSON.parse(body);
+          // 0.9.0 以前的後端沒有 app 欄位，改以 EchoSub 特有的欄位組合辨識
+          resolve(
+            data?.app === "echosub" ||
+              (data?.model_status !== undefined && data?.whisper_model !== undefined),
+          );
+        } catch {
+          resolve(false);
+        }
+      });
     });
-    req.setTimeout(timeoutMs, () => {
-      req.destroy();
+    // 整體時限：避免對方連線後一直不回應或持續傳資料
+    const timer = setTimeout(() => req.destroy(), timeoutMs);
+    req.on("error", () => resolve(false));
+    req.on("close", () => {
+      clearTimeout(timer);
       resolve(false);
     });
-    req.on("error", () => resolve(false));
+  });
+}
+
+function canConnect(port, timeoutMs = 500) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: API_HOST, port });
+    const finish = (result) => {
+      socket.destroy();
+      resolve(result);
+    };
+    socket.setTimeout(timeoutMs, () => finish(false));
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+  });
+}
+
+function canListen(port) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once("error", () => resolve(false));
+    server.listen({ host: API_HOST, port, exclusive: true }, () => {
+      server.close(() => resolve(true));
+    });
+  });
+}
+
+/**
+ * Windows 上別的程式監聽 0.0.0.0 時，仍可能成功綁定 127.0.0.1 的同一個埠，
+ * 所以要先確認連不上；再試著監聽，以排除系統保留的埠。
+ */
+async function isPortFree(port) {
+  return !(await canConnect(port)) && (await canListen(port));
+}
+
+/** 優先沿用既有的 EchoSub 後端，否則找第一個可用的埠；全部被佔用時 port 為 null。 */
+async function resolveBackendPort() {
+  const startable = API_PORT_OVERRIDE ? [API_PORT_OVERRIDE] : API_PORT_CANDIDATES;
+  const reusable = API_PORT_OVERRIDE ? startable : [...startable, API_PORT_MANUAL];
+
+  const matches = await Promise.all(reusable.map((port) => isEchoSubBackend(port)));
+  const existing = reusable.find((_port, index) => matches[index]);
+  if (existing) return { port: existing, reused: true };
+
+  for (const port of startable) {
+    if (await isPortFree(port)) return { port, reused: false };
+    pushBackendLog(`[EchoSub] 埠 ${port} 已被其他程式佔用`);
+  }
+  return { port: null, reused: false };
+}
+
+function reportPortsOccupied() {
+  const message = API_PORT_OVERRIDE
+    ? `ECHOSUB_API_PORT 指定的埠 ${API_PORT_OVERRIDE} 已被其他程式佔用。`
+    : `後端可用的埠（${API_PORT_CANDIDATES[0]}–${API_PORT_CANDIDATES.at(-1)}）都已被其他程式佔用。`;
+  pushBackendLog(`[EchoSub] 後端未啟動：${message}`);
+  void dialog.showMessageBox({
+    type: "error",
+    title: "EchoSub 後端無法啟動",
+    message,
+    detail: API_PORT_OVERRIDE
+      ? "請關閉佔用該埠的程式，或改用其他埠後重新開啟 EchoSub。"
+      : "請關閉佔用的程式後按「重啟後端」，或以環境變數 ECHOSUB_API_PORT 指定其他埠。",
   });
 }
 
 async function ensureBackendRunning() {
-  if (await checkBackendHealth()) {
-    pushBackendLog(`[EchoSub] 已連線至既有的後端服務 ${API_BASE_URL}`);
+  const { port, reused } = await resolveBackendPort();
+  if (port === null) {
+    reportPortsOccupied();
+    return { started: false, reused: false, apiDir: resolveApiDir() };
+  }
+  apiPort = port;
+  if (reused) {
+    pushBackendLog(`[EchoSub] 已連線至既有的後端服務 ${apiBaseUrl()}`);
     return { started: false, reused: true, apiDir: resolveApiDir() };
   }
 
@@ -170,11 +275,11 @@ async function ensureBackendRunning() {
   }
 
   const pythonExe = resolvePythonExecutable(apiDir);
-  pushBackendLog(`[EchoSub] 正在背景啟動後端：${pythonExe} (cwd=${apiDir})`);
+  pushBackendLog(`[EchoSub] 正在背景啟動後端：${pythonExe} (cwd=${apiDir}, port=${apiPort})`);
 
   const child = spawn(
     pythonExe,
-    ["-m", "uvicorn", "main:app", "--host", API_HOST, "--port", String(API_PORT)],
+    ["-m", "uvicorn", "main:app", "--host", API_HOST, "--port", String(apiPort)],
     {
       cwd: apiDir,
       windowsHide: true,
@@ -382,6 +487,11 @@ async function createMainWindow() {
 }
 
 function registerIpcHandlers() {
+  // preload 在頁面載入時同步取得實際埠號
+  ipcMain.on("backend:getApiUrl", (event) => {
+    event.returnValue = apiBaseUrl();
+  });
+
   ipcMain.handle("dialog:openMedia", async () => {
     if (!mainWindow) return null;
     const result = await dialog.showOpenDialog(mainWindow, {
@@ -503,9 +613,9 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("backend:getInfo", async () => {
-    const healthy = await checkBackendHealth(800);
+    const healthy = await isEchoSubBackend(apiPort, 800);
     return {
-      apiUrl: API_BASE_URL,
+      apiUrl: apiBaseUrl(),
       healthy,
       managedByApp: backendManagedByApp,
       apiDir: resolveApiDir(),
@@ -516,8 +626,14 @@ function registerIpcHandlers() {
   ipcMain.handle("backend:restart", async () => {
     stopManagedBackend();
     await new Promise((r) => setTimeout(r, 400));
+    const previousUrl = apiBaseUrl();
     const res = await ensureBackendRunning();
-    return { ...res, apiUrl: API_BASE_URL };
+    const apiUrl = apiBaseUrl();
+    if (apiUrl !== previousUrl) {
+      // 埠號變了：重新載入頁面，讓前端改用新位址
+      mainWindow?.webContents.reload();
+    }
+    return { ...res, apiUrl };
   });
 
   ipcMain.handle("shell:openLogFolder", async () => {
@@ -558,7 +674,8 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     registerIpcHandlers();
-    void ensureBackendRunning();
+    // 先決定埠號再開視窗（只等選埠，不等後端啟動完成）
+    await ensureBackendRunning();
     await createMainWindow();
   });
 

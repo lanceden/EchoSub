@@ -50,6 +50,8 @@ import {
   type SubtitleCue,
   type SubtitleDisplayMode,
   type SubtitleFontScale,
+  ServerModelStatus,
+  useServerModelState,
 } from "@echosub/shared";
 
 const API_BASE_URL =
@@ -1055,6 +1057,8 @@ export default function Page() {
     seekToMs(cue.start);
   };
 
+  const serverModelState = useServerModelState(API_BASE_URL, health);
+
   const statusIndicator = !health ? (
     <>
       <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
@@ -1065,6 +1069,8 @@ export default function Page() {
       <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
       <span className="truncate text-amber-200">尚未設定引擎（點此設定）</span>
     </>
+  ) : serverModelState && health.model ? (
+    <ServerModelStatus model={health.model} state={serverModelState} />
   ) : health.model_status === "ready" ? (
     <>
       <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />

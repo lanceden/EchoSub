@@ -189,6 +189,8 @@ LOCAL_MODEL_ID=tencent/HY-MT1.5-1.8B
 | `DELETE` | `/components/{id}` | 標記移除元件，下次啟動時刪除（需 `X-EchoSub-Request: 1` 標頭） |
 | `GET` | `/settings` | 取得目前翻譯引擎設定（遮罩回傳 OpenAI / Claude / Gemini API Key 預覽） |
 | `POST` | `/settings` | 寫入使用者資料目錄 `.env`（Windows 預設 `%APPDATA%\EchoSub\.env`）並熱切換翻譯引擎與 Whisper 設定 |
+| `GET` | `/settings/model-status` | 目前模型在 oMLX 上的載入狀態：`state` 為 `loaded`、`loading`、`unloaded`、`insufficient`，端點不支援時為 `null` |
+| `POST` | `/settings/models` | 向翻譯端點查詢可用模型；端點為 oMLX 時另附各模型的載入狀態（`loaded`、`loading`、`size_bytes`）與記憶體用量（`memory`） |
 | `GET` | `/jobs` | 列出 SQLite（Windows 預設 `%APPDATA%\EchoSub\echosub.db`）中所有翻譯歷史紀錄（支援 `q` 搜尋與 `limit`） |
 | `GET` | `/jobs/latest` | 取得最新一筆任務摘要 |
 | `GET` | `/jobs/by_url` | 依影片網址查找既有任務（供前端／擴充套件重連） |

@@ -23,7 +23,7 @@ from services.capabilities import (
     whisper_gpu_available,
 )
 from services.transcriber import WhisperTranscriber
-from services.translator import TranslatorBackend, create_translator
+from services.translator import TranslatorBackend, _is_ollama_url, create_translator
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -257,7 +257,7 @@ def _extract_error_detail(resp: httpx.Response) -> str:
     return text[:200] if text else f"HTTP {resp.status_code}"
 
 
-def _parse_models_payload(payload: object, strip_models_prefix: bool = False) -> list[dict[str, str]]:
+def _parse_models_payload(payload: object, strip_models_prefix: bool = False) -> list[dict]:
     if not isinstance(payload, dict):
         return []
     raw_items = payload.get("data")
@@ -267,7 +267,7 @@ def _parse_models_payload(payload: object, strip_models_prefix: bool = False) ->
         return []
 
     seen: set[str] = set()
-    models: list[dict[str, str]] = []
+    models: list[dict] = []
     for item in raw_items:
         if not isinstance(item, dict):
             continue
@@ -286,6 +286,101 @@ def _parse_models_payload(payload: object, strip_models_prefix: bool = False) ->
         label = f"{display_name} ({model_id})" if display_name and display_name != model_id else model_id
         models.append({"id": model_id, "label": label})
     return models
+
+
+def _positive_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return int(value)
+
+
+async def _fetch_load_status(
+    client: httpx.AsyncClient, base_url: str, headers: dict[str, str]
+) -> dict | None:
+    """查詢 oMLX 的 /models/status；其他端點沒有這項資訊，一律回傳 None。"""
+    if _is_ollama_url(base_url) or "api.openai.com" in base_url.lower():
+        return None
+    try:
+        resp = await client.get(f"{base_url}/models/status", headers=headers, timeout=3.0)
+        payload = resp.json() if resp.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        return None
+    if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+        return None
+    return payload
+
+
+def _apply_load_status(models: list[dict], status: dict | None) -> dict | None:
+    """把載入狀態併入模型清單，並回傳伺服器的記憶體用量與上限。"""
+    if status is None:
+        return None
+
+    by_id: dict[str, dict] = {}
+    for item in status["models"]:
+        if not isinstance(item, dict) or not isinstance(item.get("loaded"), bool):
+            continue
+        for key in (item.get("id"), item.get("model_alias")):
+            if isinstance(key, str) and key:
+                by_id.setdefault(key, item)
+
+    for model in models:
+        item = by_id.get(model["id"])
+        if item is None:
+            continue
+        model["loaded"] = item["loaded"]
+        model["loading"] = item.get("is_loading") is True
+        model["size_bytes"] = _positive_int(item.get("actual_size")) or _positive_int(
+            item.get("estimated_size")
+        )
+
+    limit = _positive_int(status.get("final_ceiling"))
+    if limit is None:
+        return None
+    return {
+        "used_bytes": _positive_int(status.get("current_model_memory")) or 0,
+        "limit_bytes": limit,
+    }
+
+
+@router.get("/settings/model-status")
+async def get_model_load_status(request: Request):
+    """查詢目前設定的模型在推論伺服器上的載入狀態；只讀取狀態，不會觸發載入。"""
+    env_file = _get_env_file(request)
+    current = load_settings(env_file) if env_file != ENV_FILE else get_settings()
+    model_id = current.openai_model.strip()
+    result = {"model": model_id, "state": None}
+    if current.translator_backend != "openai":
+        return result
+
+    base_url = current.openai_base_url.strip().rstrip("/")
+    api_key = current.openai_api_key.strip()
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    client_override: httpx.AsyncClient | None = getattr(
+        request.app.state, "models_http_client", None
+    )
+    if client_override is not None:
+        status = await _fetch_load_status(client_override, base_url, headers)
+    else:
+        async with httpx.AsyncClient() as client:
+            status = await _fetch_load_status(client, base_url, headers)
+
+    model: dict = {"id": model_id}
+    memory = _apply_load_status([model], status)
+    if "loaded" not in model:
+        return result
+    if model["loading"]:
+        result["state"] = "loading"
+    elif model["loaded"]:
+        result["state"] = "loaded"
+    elif (
+        memory
+        and model["size_bytes"]
+        and memory["used_bytes"] + model["size_bytes"] > memory["limit_bytes"]
+    ):
+        result["state"] = "insufficient"
+    else:
+        result["state"] = "unloaded"
+    return result
 
 
 @router.post("/settings/models")
@@ -331,12 +426,21 @@ async def list_provider_models(request: Request, body: ListModelsRequest):
     client_override: httpx.AsyncClient | None = getattr(
         request.app.state, "models_http_client", None
     )
+
+    async def _query(client: httpx.AsyncClient) -> tuple[httpx.Response, dict | None]:
+        if body.backend != "openai":
+            return await client.get(url, headers=headers), None
+        return await asyncio.gather(
+            client.get(url, headers=headers),
+            _fetch_load_status(client, base_url, headers),
+        )
+
     try:
         if client_override is not None:
-            resp = await client_override.get(url, headers=headers)
+            resp, load_status = await _query(client_override)
         else:
             async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.get(url, headers=headers)
+                resp, load_status = await _query(client)
     except httpx.HTTPError as exc:
         raise HTTPException(
             status_code=502,
@@ -358,4 +462,5 @@ async def list_provider_models(request: Request, body: ListModelsRequest):
         ) from exc
 
     models = _parse_models_payload(payload, strip_models_prefix=strip_prefix)
-    return {"models": models, "count": len(models)}
+    memory = _apply_load_status(models, load_status)
+    return {"models": models, "count": len(models), "memory": memory}

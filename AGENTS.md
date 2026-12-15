@@ -66,6 +66,7 @@ pnpm verify                                    # hygiene + shared + desktop + ui
   - `jobs.py`：任務生命週期、NDJSON 串流、取消與**斷點續譯**
   - `db.py`：SQLite 持久化（翻譯中用 `source_entries` 與逐句 `cues`；`done` 後整包封存為 JSON 存 `job_archives` 並刪除逐句列，寫入逐句前會先展開封存）
   - `components.py` / `capabilities.py`：桌面版選用元件的安裝與移除、GPU 與離線翻譯的可用性偵測
+  - `media_tools.py`：尋找 ffmpeg（優先用 `imageio-ffmpeg` 隨附版本，其次系統路徑）
   - `srt.py`：SRT / VTT 解析與輸出
 - 串流端點回傳 `application/x-ndjson`，事件類型為 `status`、`cue`、`done`、`error`。修改事件格式時，**桌面版、網頁版與擴充套件三端都要同步更新**。
 - 翻譯預設 `en → zh-TW`，結果經 OpenCC（`s2twp`）轉台灣繁體用語。

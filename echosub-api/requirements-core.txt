@@ -11,4 +11,7 @@ openai>=1.70
 # YouTube 字幕擷取與本地 Whisper 語音辨識
 youtube-transcript-api>=1.0
 faster-whisper>=1.1
+
+# 隨附 ffmpeg（含 libx264），供轉碼播放與 yt-dlp 合併影音軌，使用者不需另外安裝
+imageio-ffmpeg>=0.5
 yt-dlp>=2025.1

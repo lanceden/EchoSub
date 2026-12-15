@@ -74,6 +74,14 @@
       {
         "from": "python-runtime/python",
         "to": "python"
+      },
+      {
+        "from": "../THIRD_PARTY_NOTICES.md",
+        "to": "THIRD_PARTY_NOTICES.md"
+      },
+      {
+        "from": "../licenses",
+        "to": "licenses"
       }
     ],
     "win": {

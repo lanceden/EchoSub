@@ -37,9 +37,9 @@ EchoSub/
 
 ### 桌面版（`echosub-desktop`，推薦）
 
-**一般使用者**：從 [Releases](https://github.com/lanceden/EchoSub/releases) 下載 `EchoSub-Desktop-win-x64-*.zip`，解壓縮後點兩下 `EchoSub.exe` 即可，**不需安裝 Python 或輸入任何指令**。發佈版內含字幕抓取、雲端／Ollama 翻譯與 Whisper（CPU）所需元件；有 NVIDIA 顯示卡時，可在「設定」→「選用元件」按鈕安裝 **語音辨識 GPU 加速**（下載約 527 MB）或 **離線翻譯元件**（下載約 2.7 GB，已包含 GPU 加速）。播放 `.mkv` 等需轉碼的格式時，系統需有 `ffmpeg`。
+**一般使用者**：從 [Releases](https://github.com/lanceden/EchoSub/releases) 下載 `EchoSub-Desktop-win-x64-*.zip`，解壓縮後點兩下 `EchoSub.exe` 即可，**不需安裝 Python 或輸入任何指令**。發佈版內含字幕抓取、雲端／Ollama 翻譯與 Whisper（CPU）所需元件；有 NVIDIA 顯示卡時，可在「設定」→「選用元件」按鈕安裝 **語音辨識 GPU 加速**（下載約 527 MB）或 **離線翻譯元件**（下載約 2.7 GB，已包含 GPU 加速）。播放 `.mkv` 等需轉碼的格式所需的 `ffmpeg` 也已內附。發佈版包含的第三方元件與授權見 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 
-**從原始碼執行或打包**：先安裝後端 Python 依賴與前端依賴（需要 Node.js 22+、pnpm 11、Python 3.11+；Whisper 辨識與 `.mkv` 相容串流需系統有 `ffmpeg`）。前端子專案是 pnpm workspace，**只要在專案根目錄執行一次 `pnpm install`**：
+**從原始碼執行或打包**：先安裝後端 Python 依賴與前端依賴（需要 Node.js 22+、pnpm 11、Python 3.11+；`ffmpeg` 由 `imageio-ffmpeg` 套件提供，不需另外安裝）。前端子專案是 pnpm workspace，**只要在專案根目錄執行一次 `pnpm install`**：
 
 ```bash
 cd echosub-api
@@ -87,7 +87,7 @@ cd ..
 pnpm all
 ```
 
-需要 Python 3.11+（如果要用 Whisper 辨識音訊，系統需有 `ffmpeg`）。按 `Ctrl+C` 可一起停止前後端。若要建立後端環境設定，將 `echosub-api/.env.example` 複製為 `echosub-api/.env`。
+需要 Python 3.11+（`ffmpeg` 已由 `imageio-ffmpeg` 套件提供）。按 `Ctrl+C` 可一起停止前後端。若要建立後端環境設定，將 `echosub-api/.env.example` 複製為 `echosub-api/.env`。
 
 也可以從專案根目錄分別啟動單一服務：
 
@@ -109,7 +109,7 @@ pnpm ui:dev
 
 ### 2. 啟動後端（`echosub-api`）
 
-需要 Python 3.11+（如果要用 Whisper 辨識音訊，系統需有 `ffmpeg`）。
+需要 Python 3.11+（`ffmpeg` 已由 `imageio-ffmpeg` 套件提供）。
 
 ```bash
 cd echosub-api

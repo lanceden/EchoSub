@@ -9,6 +9,7 @@ from pathlib import Path
 import time
 from urllib.parse import parse_qs, urlparse
 
+from services.media_tools import ffmpeg_options
 from services.srt import SubtitleEntry, parse_subtitles, seconds_to_timestamp
 
 logger = logging.getLogger(__name__)
@@ -165,6 +166,7 @@ def _fetch_ytdlp_subtitles_sync(
     import yt_dlp
 
     ydl_opts = {
+        **ffmpeg_options(),
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
@@ -330,6 +332,7 @@ def _extract_stream_info_sync(url: str, preferred_lang: str) -> dict:
     import yt_dlp
 
     ydl_opts = {
+        **ffmpeg_options(),
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
@@ -415,6 +418,7 @@ def _download_audio_sync(
 
     output_template = str(output_dir / "%(id)s.%(ext)s")
     ydl_opts = {
+        **ffmpeg_options(),
         "format": "bestaudio/best",
         "outtmpl": output_template,
         "concurrent_fragment_downloads": 8,
@@ -455,6 +459,7 @@ def _download_media_sync(
         sub_langs.append("en")
 
     ydl_opts = {
+        **ffmpeg_options(),
         "format": "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best",
         "merge_output_format": "mp4",
         "outtmpl": output_template,
@@ -568,6 +573,7 @@ def _extract_ytdlp_title_sync(url: str) -> str | None:
     import yt_dlp
 
     ydl_opts = {
+        **ffmpeg_options(),
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
@@ -643,6 +649,7 @@ def _extract_playlist_entries_sync(url: str) -> list[dict]:
     import yt_dlp
 
     ydl_opts = {
+        **ffmpeg_options(),
         "quiet": True,
         "no_warnings": True,
         "noplaylist": False,

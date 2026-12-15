@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 contextBridge.exposeInMainWorld("echosubDesktop", {
   isDesktop: true,
   platform: process.platform,
-  apiUrl: `http://127.0.0.1:${process.env.ECHOSUB_API_PORT || 8000}`,
+  apiUrl: ipcRenderer.sendSync("backend:getApiUrl"),
   openMediaDialog: () => ipcRenderer.invoke("dialog:openMedia"),
   openMediaMultipleDialog: () =>
     ipcRenderer.invoke("dialog:openMediaMultiple"),

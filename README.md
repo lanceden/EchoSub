@@ -64,6 +64,8 @@ pnpm desktop:pack
 pwsh -ExecutionPolicy Bypass -File echosub-desktop/scripts/create-shortcut.ps1
 ```
 
+桌面版後端預設使用埠 `41736`，被其他程式佔用時會依序改用 `41737`–`41740`，不會佔用開發常用的 `8000`；若已有手動啟動的 `echosub-api`（含 `8000`）則直接沿用。要固定使用特定埠，可設定環境變數 `ECHOSUB_API_PORT`（指定後不會自動換埠，被佔用時會顯示錯誤）。
+
 ### 網頁版（`echosub-ui` + `echosub-api`）
 
 只想先看介面效果的話，單獨啟動前端就會自動載入內建的互動範例（Demo 模式），不用先裝 Python 環境。
@@ -163,18 +165,18 @@ LOCAL_MODEL_ID=tencent/HY-MT1.5-1.8B
 
 ### 3. 安裝瀏覽器擴充套件（`echosub-extension`，選用）
 
-如果平常習慣直接在 YouTube、`ok.ru`、Bilibili 等原網站看片，不需要另外開 `echosub-ui`，只要開著 `echosub-api` 再裝上這個擴充套件即可（純 Manifest V3，免編譯）：
+如果平常習慣直接在 YouTube、`ok.ru`、Bilibili 等原網站看片，不需要另外開 `echosub-ui`，只要開著 EchoSub 桌面版（或 `echosub-api`）再裝上這個擴充套件即可（純 Manifest V3，免編譯）：
 
 1. 打開 Chrome 網址列輸入 `chrome://extensions/`（Edge 請輸入 `edge://extensions/`）。
 2. 開啟右上角（或左側）的「**開發人員模式**」。
 3. 點擊「**載入未封裝項目**」，選擇本專案底下的 `echosub-extension` 資料夾。
-4. 確認本機 `echosub-api` 已啟動後，打開任意影片網頁，點擊右上角 **EchoSub** 圖示 → 按「**開始抓字幕並翻譯**」，雙語字幕就會直接疊在原網站的影片上（可拖曳位置、切換雙語／單語、調整字體大小、匯出 SRT，全螢幕也會保留字幕）。
+4. 確認 EchoSub 桌面版或 `echosub-api` 已啟動後（擴充套件會自動尋找後端的埠，不需設定），打開任意影片網頁，點擊右上角 **EchoSub** 圖示 → 按「**開始抓字幕並翻譯**」，雙語字幕就會直接疊在原網站的影片上（可拖曳位置、切換雙語／單語、調整字體大小、匯出 SRT，全螢幕也會保留字幕）。
 
 ## 後端 API
 
 | Method | Path | 說明 |
 | --- | --- | --- |
-| `GET` | `/health` | 檢查服務狀態與目前使用的翻譯／Whisper 模型 |
+| `GET` | `/health` | 檢查服務狀態與目前使用的翻譯／Whisper 模型（`app` 固定為 `echosub`，供用戶端辨識） |
 | `GET` | `/settings` | 取得目前翻譯引擎設定（遮罩回傳 OpenAI / Claude / Gemini API Key 預覽） |
 | `POST` | `/settings` | 寫入使用者資料目錄 `.env`（Windows 預設 `%APPDATA%\EchoSub\.env`）並熱切換翻譯引擎與 Whisper 設定 |
 | `GET` | `/jobs` | 列出 SQLite（Windows 預設 `%APPDATA%\EchoSub\echosub.db`）中所有翻譯歷史紀錄（支援 `q` 搜尋與 `limit`） |

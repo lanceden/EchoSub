@@ -14,7 +14,7 @@ EchoSub 是本機執行的雙語字幕工具：輸入 YouTube 網址或本地影
 | `packages/echosub-shared/` | TypeScript、React 19 | workspace 成員（`@echosub/shared`）。共用字幕解析與前端元件（不需預先建置） |
 | `echosub-desktop/` | Electron 35 + Vite 7 + React 19 + Tailwind 4 | workspace 成員。桌面版（主力產品），自動在背景啟動／回收 `echosub-api` |
 | `echosub-ui/` | Next.js 16 + React 19 + Tailwind 4 | workspace 成員。網頁版播放器（無後端時有 Demo 模式） |
-| `echosub-extension/` | Chrome / Edge Manifest V3，純 JS | 免建置的瀏覽器擴充套件（**不在** pnpm workspace），呼叫 `http://127.0.0.1:8000` |
+| `echosub-extension/` | Chrome / Edge Manifest V3，純 JS | 免建置的瀏覽器擴充套件（**不在** pnpm workspace），自動尋找本機後端（`41736`–`41740`、`8000`） |
 | `scripts/` | Node | `all.mjs`（`pnpm all` 同時啟動前後端）、`repo-hygiene.mjs`、`verify-api.mjs` |
 | `docs/` | Markdown / 圖片 | 操作手冊、截圖與設計規格（`docs/superpowers/specs/`） |
 
@@ -103,5 +103,6 @@ pnpm verify                                    # hygiene + shared + desktop + ui
 
 - **不要提交**：`.env`、`*.db`、`.jobs_cache/`、`echosub-desktop/release/`、`dist/`、`node_modules/`、`electron/runtime.json` 等本機產物；也不要讀取或外流 `.env` 內的 API Key。
 - **不要自動下載大型模型**：本地翻譯模型約 3.6 GB、Whisper 約 1.6 GB。`PRELOAD_ON_STARTUP` 預設為 `false`，除非使用者明確要求，不要更改此行為或在驗證時觸發下載。
-- 擴充套件的 `host_permissions` 只允許 `127.0.0.1:8000` / `localhost:8000`；若變更後端預設埠，需同步修改擴充套件、桌面版（`ECHOSUB_API_PORT`）與 `scripts/all.mjs`。
+- 後端埠：桌面版依序使用 `41736`–`41740`（`ECHOSUB_API_PORT` 可指定單一埠），手動啟動與 `scripts/all.mjs` 使用 `8000`。變更時需同步 `echosub-desktop/electron/main.cjs`、`echosub-extension/background.js` 與 `manifest.json` 的 `host_permissions`。
+- `GET /health` 的 `app: "echosub"` 是桌面版與擴充套件辨識後端的依據，不可移除。
 - `CORS_ORIGINS` 預設只允許 `localhost:3000/3001`；新增前端來源時要一併調整。

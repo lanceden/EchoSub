@@ -1,19 +1,69 @@
-const DEFAULT_API_BASE = "http://127.0.0.1:8000";
+/**
+ * 自動尋找後端時依序探測的埠：桌面版使用 41736–41740，手動啟動的 echosub-api 使用 8000。
+ * 變更時需同步 manifest.json 的 host_permissions 與 echosub-desktop/electron/main.cjs。
+ */
+const API_PORT_CANDIDATES = [41736, 41737, 41738, 41739, 41740, 8000];
+/** 舊版會把預設位址存進設定，視同未手動指定。 */
+const LEGACY_DEFAULT_API_BASE = "http://127.0.0.1:8000";
+const PROBE_TIMEOUT_MS = 1500;
 
-/** @type {Map<number, { jobId: string | null, status: string, message: string, total: number | null, cues: Array<any>, controller: AbortController | null }>} */
+/** @type {string | null} 上次自動找到的後端位址 */
+let detectedApiBase = null;
+/** @type {Promise<string | null> | null} 進行中的探測，避免多個分頁同時重複掃描 */
+let detecting = null;
+
+/** @type {Map<number, { jobId: string | null, apiBase: string | null, status: string, message: string, total: number | null, cues: Array<any>, controller: AbortController | null }>} */
 const tabJobs = new Map();
 
 async function getSettings() {
   const stored = await chrome.storage.local.get({
-    apiBase: DEFAULT_API_BASE,
     displayMode: "bilingual",
     fontScale: "md",
   });
   return {
-    apiBase: (stored.apiBase || DEFAULT_API_BASE).replace(/\/+$/, ""),
     displayMode: stored.displayMode || "bilingual",
     fontScale: stored.fontScale || "md",
   };
+}
+
+async function isEchoSubBackend(apiBase) {
+  try {
+    const res = await fetch(`${apiBase}/health`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    // 0.9.0 以前的後端沒有 app 欄位，改以 EchoSub 特有的欄位組合辨識
+    return (
+      data?.app === "echosub" ||
+      (data?.model_status !== undefined && data?.whisper_model !== undefined)
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function detectApiBase() {
+  if (detectedApiBase && (await isEchoSubBackend(detectedApiBase))) {
+    return detectedApiBase;
+  }
+  const bases = API_PORT_CANDIDATES.map((port) => `http://127.0.0.1:${port}`);
+  const matches = await Promise.all(bases.map(isEchoSubBackend));
+  detectedApiBase = bases.find((_base, index) => matches[index]) ?? null;
+  return detectedApiBase;
+}
+
+/** 手動設定的位址優先；未設定時自動尋找，找不到回傳 null。 */
+async function resolveApiBase() {
+  const { apiBase } = await chrome.storage.local.get({ apiBase: "" });
+  const manual = (apiBase || "").replace(/\/+$/, "");
+  if (manual && manual !== LEGACY_DEFAULT_API_BASE) return manual;
+
+  detecting ??= detectApiBase().finally(() => {
+    detecting = null;
+  });
+  return detecting;
 }
 
 function getOrCreateTabState(tabId) {
@@ -21,6 +71,7 @@ function getOrCreateTabState(tabId) {
   if (!state) {
     state = {
       jobId: null,
+      apiBase: null,
       status: "idle",
       message: "點擊按鈕即可為目前頁面影片產生雙語字幕",
       total: null,
@@ -88,7 +139,6 @@ function notifyPopup(tabId) {
 }
 
 async function startTranslateForTab(tabId, pageUrl) {
-  const settings = await getSettings();
   const state = getOrCreateTabState(tabId);
 
   if (state.controller) {
@@ -106,7 +156,12 @@ async function startTranslateForTab(tabId, pageUrl) {
   await pushCuesToTab(tabId);
 
   try {
-    const res = await fetch(`${settings.apiBase}/url/translate_stream`, {
+    const apiBase = await resolveApiBase();
+    if (!apiBase) {
+      throw new Error("找不到 EchoSub 後端，請先開啟 EchoSub 桌面版或啟動 echosub-api");
+    }
+    state.apiBase = apiBase;
+    const res = await fetch(`${apiBase}/url/translate_stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -198,8 +253,7 @@ async function startTranslateForTab(tabId, pageUrl) {
 async function stopJobForTab(tabId) {
   const state = tabJobs.get(tabId);
   if (!state) return;
-  const settings = await getSettings();
-  const jobId = state.jobId;
+  const { jobId, apiBase } = state;
   if (state.controller) {
     state.controller.abort();
     state.controller = null;
@@ -208,8 +262,8 @@ async function stopJobForTab(tabId) {
   state.message = `已停止（保留 ${state.cues.length} 句）`;
   notifyPopup(tabId);
 
-  if (jobId) {
-    fetch(`${settings.apiBase}/jobs/${jobId}`, { method: "DELETE" }).catch(
+  if (jobId && apiBase) {
+    fetch(`${apiBase}/jobs/${jobId}`, { method: "DELETE" }).catch(
       () => {},
     );
   }
@@ -225,8 +279,12 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "GET_HEALTH") {
-    getSettings()
-      .then(async ({ apiBase }) => {
+    resolveApiBase()
+      .then(async (apiBase) => {
+        if (!apiBase) {
+          sendResponse({ online: false });
+          return;
+        }
         try {
           const res = await fetch(`${apiBase}/health`);
           if (!res.ok) {
@@ -234,7 +292,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             return;
           }
           const data = await res.json();
-          sendResponse({ online: true, ...data });
+          sendResponse({ online: true, apiBase, ...data });
         } catch {
           sendResponse({ online: false });
         }
@@ -275,7 +333,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       void pushCuesToTab(tabId);
     } else if (pageUrl.startsWith("http")) {
       // 重新整理頁面後，若後端已有同網址的任務，自動續接回此分頁
-      void getSettings().then(async ({ apiBase }) => {
+      void resolveApiBase().then(async (apiBase) => {
+        if (!apiBase) return;
         try {
           const res = await fetch(
             `${apiBase}/jobs/by_url?url=${encodeURIComponent(pageUrl)}`,

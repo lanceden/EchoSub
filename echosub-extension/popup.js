@@ -1,4 +1,6 @@
-const DEFAULT_API_BASE = "http://127.0.0.1:8000";
+/** 舊版會把預設位址存進設定，視同未手動指定（自動偵測）。 */
+const LEGACY_DEFAULT_API_BASE = "http://127.0.0.1:8000";
+const AUTO_PLACEHOLDER = "自動偵測";
 
 let activeTabId = null;
 let activeTabUrl = "";
@@ -48,6 +50,8 @@ function renderState(state) {
 }
 
 function renderHealth(data) {
+  // 未手動指定時，以 placeholder 顯示自動找到的位址
+  apiInput.placeholder = data?.apiBase ? `自動：${data.apiBase}` : AUTO_PLACEHOLDER;
   if (!data || !data.online) {
     healthPill.className = "pill pill-err";
     healthPill.textContent = "API 未連線";
@@ -73,12 +77,12 @@ async function init() {
   pageUrlEl.textContent = activeTabUrl || "無法取得頁面網址";
 
   const stored = await chrome.storage.local.get({
-    apiBase: DEFAULT_API_BASE,
+    apiBase: "",
     displayMode: "bilingual",
     fontScale: "md",
   });
 
-  apiInput.value = stored.apiBase || DEFAULT_API_BASE;
+  apiInput.value = stored.apiBase === LEGACY_DEFAULT_API_BASE ? "" : stored.apiBase;
   modeButtons.forEach((btn) =>
     btn.classList.toggle("active", btn.dataset.mode === stored.displayMode),
   );
@@ -133,7 +137,7 @@ sizeButtons.forEach((btn) => {
 });
 
 apiInput.addEventListener("change", async () => {
-  const val = apiInput.value.trim().replace(/\/+$/, "") || DEFAULT_API_BASE;
+  const val = apiInput.value.trim().replace(/\/+$/, "");
   apiInput.value = val;
   await chrome.storage.local.set({ apiBase: val });
   chrome.runtime.sendMessage({ type: "GET_HEALTH" }, renderHealth);

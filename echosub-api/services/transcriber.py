@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 
 from config import Settings
+from services.capabilities import whisper_gpu_available
 from services.srt import SubtitleEntry, seconds_to_timestamp
 
 logger = logging.getLogger(__name__)
@@ -150,12 +151,13 @@ class WhisperTranscriber:
         compute_type = self.settings.whisper_compute_type
 
         if device == "auto":
-            try:
-                import torch
-
-                device = "cuda" if torch.cuda.is_available() else "cpu"
-            except Exception:
-                device = "cpu"
+            device = "cuda" if whisper_gpu_available() else "cpu"
+        elif device == "cuda" and not whisper_gpu_available():
+            # 例如改用不含 CUDA 函式庫的桌面版：退回 CPU，而不是轉錄到一半才失敗
+            logger.warning("WHISPER_DEVICE=cuda，但找不到可用的 GPU 或 CUDA 函式庫，改用 CPU")
+            device = "cpu"
+            if compute_type in ("float16", "int8_float16"):
+                compute_type = "int8"
 
         if compute_type == "auto":
             compute_type = "float16" if device == "cuda" else "int8"

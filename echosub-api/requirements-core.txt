@@ -1,0 +1,14 @@
+# 核心依賴：字幕抓取、雲端／Ollama 翻譯、Whisper 語音辨識（桌面版內建 Python 只安裝這些）
+# 變更後需重新產生 requirements-desktop.lock，指令見 echosub-api/README.md
+fastapi>=0.115
+uvicorn[standard]>=0.34
+python-multipart>=0.0.20
+pydantic-settings>=2.8
+httpx>=0.28
+opencc-python-reimplemented>=0.1.7
+openai>=1.70
+
+# YouTube 字幕擷取與本地 Whisper 語音辨識
+youtube-transcript-api>=1.0
+faster-whisper>=1.1
+yt-dlp>=2025.1

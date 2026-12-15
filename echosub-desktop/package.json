@@ -10,9 +10,10 @@
     "build:renderer": "vite build",
     "typecheck": "tsc --noEmit",
     "start": "vite build && electron .",
-    "pack:win": "vite build && electron-builder --win dir",
-    "pack:zip": "vite build && electron-builder --win zip",
-    "dist:win": "vite build && electron-builder --win nsis"
+    "build:python": "node ../scripts/build-python-runtime.mjs",
+    "pack:win": "pnpm build:python && vite build && electron-builder --win dir",
+    "pack:zip": "pnpm build:python && vite build && electron-builder --win zip",
+    "dist:win": "pnpm build:python && vite build && electron-builder --win nsis"
   },
   "devDependencies": {
     "@echosub/shared": "workspace:*",
@@ -44,6 +45,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "!electron/runtime.json",
       "build/icon.ico",
       "build/icon.png",
       "package.json"
@@ -68,6 +70,10 @@
           "!.pytest_cache/**",
           "!tests/**"
         ]
+      },
+      {
+        "from": "python-runtime/python",
+        "to": "python"
       }
     ],
     "win": {

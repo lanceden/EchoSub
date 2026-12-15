@@ -18,6 +18,7 @@ const IGNORED_DIRS = new Set([
   ".next",
   "dist",
   "release",
+  "python-runtime",
   ".venv",
   "venv",
   "__pycache__",

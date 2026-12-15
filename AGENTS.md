@@ -15,7 +15,7 @@ EchoSub 是本機執行的雙語字幕工具：輸入 YouTube 網址或本地影
 | `echosub-desktop/` | Electron 35 + Vite 7 + React 19 + Tailwind 4 | workspace 成員。桌面版（主力產品），自動在背景啟動／回收 `echosub-api` |
 | `echosub-ui/` | Next.js 16 + React 19 + Tailwind 4 | workspace 成員。網頁版播放器（無後端時有 Demo 模式） |
 | `echosub-extension/` | Chrome / Edge Manifest V3，純 JS | 免建置的瀏覽器擴充套件（**不在** pnpm workspace），自動尋找本機後端（`41736`–`41740`、`8000`） |
-| `scripts/` | Node | `all.mjs`（`pnpm all` 同時啟動前後端）、`repo-hygiene.mjs`、`verify-api.mjs` |
+| `scripts/` | Node | `all.mjs`（`pnpm all` 同時啟動前後端）、`build-python-runtime.mjs`（組裝內建 Python）、`smoke-desktop.mjs`（打包驗證）、`repo-hygiene.mjs`、`verify-api.mjs` |
 | `docs/` | Markdown / 圖片 | 操作手冊、截圖與設計規格（`docs/superpowers/specs/`） |
 
 ## 常用指令
@@ -36,6 +36,7 @@ pytest                                         # 測試在 tests/，pytest.ini �
 # 根目錄（子專案指令用 pnpm --filter <name> <script>）
 pnpm all | pnpm frontend | pnpm backend
 pnpm desktop:dev | pnpm desktop:pack           # pack 產出 echosub-desktop/release/win-unpacked/EchoSub.exe
+pnpm desktop:smoke                            # 驗證打包版在沒有系統 Python 時能啟動
 pnpm ui:dev
 pnpm verify                                    # hygiene + shared + desktop + ui + api 全部檢查
 ```
@@ -49,7 +50,7 @@ pnpm verify                                    # hygiene + shared + desktop + ui
 - 動到 `echosub-desktop/` → `pnpm verify:desktop`（typecheck + `build:renderer`）
 - 動到 `echosub-ui/` → `pnpm verify:ui`（typecheck + lint）
 - 動到 `package.json`、`pnpm-workspace.yaml`、版本號或新增檔案 → `pnpm verify:hygiene`（禁止子專案 lockfile / `package-lock.json`、檢查桌面版與擴充套件版本一致）
-- 動到桌面版依賴或打包設定 → 另外執行 `pnpm desktop:pack` 並啟動 `EchoSub.exe` 確認可帶起後端。桌面版 renderer 依賴一律放 `devDependencies`（由 Vite 打包），`electron/*.cjs` 只能 `require` `electron` 與 `node:*`。
+- 動到桌面版依賴或打包設定 → 另外執行 `pnpm desktop:pack` 再執行 `pnpm desktop:smoke`，確認沒有系統 Python 時也能帶起後端。桌面版 renderer 依賴一律放 `devDependencies`（由 Vite 打包），`electron/*.cjs` 只能 `require` `electron` 與 `node:*`。
 - `echosub-extension/` 沒有建置或測試，修改後請檢查 `manifest.json` 仍為合法 JSON，並說明需手動在瀏覽器重新載入擴充套件驗證。
 
 ## 架構重點
@@ -70,8 +71,8 @@ pnpm verify                                    # hygiene + shared + desktop + ui
 
 ### 桌面版（`echosub-desktop/`）
 
-- `electron/main.cjs`：主程序，負責尋找 Python（`ECHOSUB_PYTHON` / `PYTHON` / `runtime.json` / `.venv`）、啟動 `uvicorn`、提供本地靜態伺服器與 IPC；`electron/preload.cjs` 暴露 API，型別在 `src/types/electron.d.ts`。
-- 打包時 `electron-builder` 會把整個 `../echosub-api` 以 `extraResources` 帶入（排除 `.env`、`*.db`、`tests/`、venv 等）。新增後端檔案若不該被打包，記得更新 `package.json` 的 `build.extraResources.filter`。
+- `electron/main.cjs`：主程序，負責尋找 Python（`ECHOSUB_PYTHON` / `runtime.json` / 發佈版內建的 `resources/python` / `PYTHON` / `.venv`）、啟動 `uvicorn`、提供本地靜態伺服器與 IPC；`electron/preload.cjs` 暴露 API，型別在 `src/types/electron.d.ts`。
+- 打包時 `electron-builder` 會把整個 `../echosub-api` 以 `extraResources` 帶入（排除 `.env`、`*.db`、`tests/`、venv 等），並帶入 `scripts/build-python-runtime.mjs` 組裝的內建 Python（`python-runtime/`）。**使用者不需自行安裝 Python**：核心功能的依賴須寫在 `requirements-core.txt` 並重新產生 `requirements-desktop.lock`（指令見 `echosub-api/README.md`）；`torch` 等大型選用依賴只寫在 `requirements.txt`，且程式須能在缺少時給出提示。新增後端檔案若不該被打包，記得更新 `package.json` 的 `build.extraResources.filter`。
 
 ### 共用前端套件（`packages/echosub-shared/`）
 

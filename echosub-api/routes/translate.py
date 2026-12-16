@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 import tempfile
+from typing import Literal
 from urllib.parse import quote, urljoin
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
@@ -17,6 +18,13 @@ from services.srt import (
     format_bilingual_block,
     parse_subtitles,
     timestamp_to_seconds,
+)
+from services.batch_translator import (
+    QualityMode,
+    clamp_batch_size,
+    extract_auto_glossary,
+    supports_batch_translation,
+    translate_batch,
 )
 from services.media_tools import find_ffmpeg
 from services.summarizer import generate_job_summary
@@ -39,12 +47,14 @@ class YouTubeTranslateRequest(BaseModel):
     target_lang: str | None = None
     fallback_whisper: bool = True
     force_whisper: bool = False
+    quality_mode: QualityMode | None = None
 
 
 class LocalMediaPathRequest(BaseModel):
     file_path: str
     source_lang: str | None = None
     target_lang: str | None = None
+    quality_mode: QualityMode | None = None
 
 
 class PlaybackPositionRequest(BaseModel):
@@ -125,6 +135,35 @@ def _neighbor_context(
     return prev_text, next_text
 
 
+def _resolve_quality_mode(
+    settings,
+    *,
+    source_type: Literal["online", "local", "srt"],
+    override: QualityMode | None = None,
+) -> QualityMode:
+    if override in ("fast", "high"):
+        return override
+    if source_type == "online":
+        return settings.online_translation_quality
+    if source_type == "srt":
+        return settings.srt_translation_quality
+    return settings.local_translation_quality
+
+
+def _resolve_job_quality_mode(
+    settings,
+    job: TranslationJob,
+    override: QualityMode | None = None,
+) -> QualityMode:
+    if job.kind == "srt":
+        source_type: Literal["online", "local", "srt"] = "srt"
+    elif job.kind == "youtube" or job.source_label.startswith(("http://", "https://")):
+        source_type = "online"
+    else:
+        source_type = "local"
+    return _resolve_quality_mode(settings, source_type=source_type, override=override)
+
+
 async def _run_translation_into_job(
     job: TranslationJob,
     entries: list[SubtitleEntry],
@@ -135,6 +174,9 @@ async def _run_translation_into_job(
     target_lang: str,
     context_window: int,
     start_index: int = 0,
+    quality_mode: QualityMode = "fast",
+    batch_size: int = 40,
+    auto_glossary: bool = True,
 ) -> None:
     total = len(entries)
     job.source_lang = source_lang
@@ -152,6 +194,82 @@ async def _run_translation_into_job(
             total=total,
         )
         await translator.load()
+
+    remaining = total - start_index
+    use_high_quality = (
+        quality_mode == "high"
+        and remaining >= 4
+        and supports_batch_translation(translator)
+    )
+
+    if use_high_quality:
+        effective_glossary = jobs.get_glossary()
+        if auto_glossary:
+            await job.set_status(
+                f"共 {total} 句，正在分析專有名詞與上下文（高品質模式）...",
+                stage="translating",
+                total=total,
+            )
+            effective_glossary = await extract_auto_glossary(
+                translator,
+                entries,
+                source_lang=source_lang,
+                target_lang=target_lang,
+                existing_glossary=effective_glossary,
+            )
+
+        step = clamp_batch_size(batch_size)
+        for batch_start in range(start_index, total, step):
+            batch_end = min(total, batch_start + step)
+            await job.set_status(
+                f"高品質批次翻譯中（第 {batch_start + 1}–{batch_end} / {total} 句）...",
+                stage="translating",
+                total=total,
+            )
+            # 每批重新讀取使用者詞彙表並與自動術語表合併（保留使用者的即時編輯）
+            latest_user_glossary = jobs.get_glossary()
+            merged_glossary = effective_glossary
+            if latest_user_glossary:
+                seen = {
+                    str(item.get("source", "")).strip().lower()
+                    for item in latest_user_glossary
+                    if item.get("source")
+                }
+                merged_glossary = [
+                    *latest_user_glossary,
+                    *[
+                        item
+                        for item in effective_glossary
+                        if str(item.get("source", "")).strip().lower() not in seen
+                    ],
+                ]
+
+            translations = await translate_batch(
+                translator,
+                entries,
+                batch_start=batch_start,
+                batch_end=batch_end,
+                source_lang=source_lang,
+                target_lang=target_lang,
+                glossary=merged_glossary,
+                context_window=context_window,
+            )
+            for offset, zh in enumerate(translations):
+                i = batch_start + offset
+                entry = entries[i]
+                await job.add_cue(
+                    {
+                        "index": i + 1,
+                        "total": total,
+                        "start_ms": int(round(timestamp_to_seconds(entry.start) * 1000)),
+                        "end_ms": int(round(timestamp_to_seconds(entry.end) * 1000)),
+                        "start": entry.start,
+                        "end": entry.end,
+                        "zh": zh,
+                        "en": entry.text,
+                    }
+                )
+        return
 
     await job.set_status(
         f"共 {total} 句，從第 {start_index + 1} 句開始翻譯..."
@@ -498,6 +616,9 @@ async def resume_job_stream(request: Request, job_id: str):
             target_lang=target_job.target_lang,
             context_window=settings.context_window,
             start_index=start_index,
+            quality_mode=_resolve_job_quality_mode(settings, target_job),
+            batch_size=settings.high_quality_batch_size,
+            auto_glossary=settings.high_quality_auto_glossary,
         )
 
     jobs.resume_job(job, runner)
@@ -729,11 +850,15 @@ def launch_url_job(
     target_lang: str | None = None,
     fallback_whisper: bool = True,
     force_whisper: bool = False,
+    quality_mode: QualityMode | None = None,
     origin: str = "interactive",
     initial_title: str | None = None,
 ) -> TranslationJob:
     src = source_lang or settings.source_lang
     tgt = target_lang or settings.target_lang
+    resolved_quality = _resolve_quality_mode(
+        settings, source_type="online", override=quality_mode
+    )
     is_youtube = extract_youtube_id(url) is not None
 
     async def runner(job: TranslationJob) -> None:
@@ -890,6 +1015,9 @@ def launch_url_job(
                 source_lang=detected_lang,
                 target_lang=tgt,
                 context_window=settings.context_window,
+                quality_mode=resolved_quality,
+                batch_size=settings.high_quality_batch_size,
+                auto_glossary=settings.high_quality_auto_glossary,
             )
         finally:
             if title_task is not None and not title_task.done():
@@ -916,9 +1044,13 @@ def launch_media_path_job(
     media_path: Path,
     source_lang: str | None = None,
     target_lang: str | None = None,
+    quality_mode: QualityMode | None = None,
     origin: str = "interactive",
 ) -> TranslationJob:
     tgt = target_lang or settings.target_lang
+    resolved_quality = _resolve_quality_mode(
+        settings, source_type="local", override=quality_mode
+    )
     resolved_str = str(media_path)
     filename = media_path.name
 
@@ -946,6 +1078,9 @@ def launch_media_path_job(
             source_lang=detected_lang,
             target_lang=tgt,
             context_window=settings.context_window,
+            quality_mode=resolved_quality,
+            batch_size=settings.high_quality_batch_size,
+            auto_glossary=settings.high_quality_auto_glossary,
         )
 
     job = jobs.create_job(
@@ -1000,6 +1135,11 @@ async def youtube_translate_stream(
                     target_lang=target_job.target_lang,
                     context_window=settings.context_window,
                     start_index=start_index,
+                    quality_mode=_resolve_quality_mode(
+                        settings, source_type="online", override=body.quality_mode
+                    ),
+                    batch_size=settings.high_quality_batch_size,
+                    auto_glossary=settings.high_quality_auto_glossary,
                 )
 
             jobs.resume_job(existing, resume_runner)
@@ -1018,6 +1158,7 @@ async def youtube_translate_stream(
         target_lang=body.target_lang,
         fallback_whisper=body.fallback_whisper,
         force_whisper=body.force_whisper,
+        quality_mode=body.quality_mode,
         origin="interactive",
     )
     return StreamingResponse(
@@ -1032,6 +1173,7 @@ async def media_transcribe_stream(
     file: UploadFile = File(...),
     source_lang: str | None = Query(default=None),
     target_lang: str | None = Query(default=None),
+    quality_mode: QualityMode | None = Query(default=None),
 ):
     """上傳本地影片或音檔，背景執行 Whisper 轉錄與翻譯，支援前端重新整理後自動續接。"""
     settings = get_settings()
@@ -1039,6 +1181,9 @@ async def media_transcribe_stream(
     transcriber = _get_transcriber(request)
     jobs = _get_jobs(request)
     tgt = target_lang or settings.target_lang
+    resolved_quality = _resolve_quality_mode(
+        settings, source_type="local", override=quality_mode
+    )
 
     filename = file.filename or "media.mp4"
     suffix = Path(filename).suffix or ".mp4"
@@ -1083,6 +1228,9 @@ async def media_transcribe_stream(
             source_lang=detected_lang,
             target_lang=tgt,
             context_window=settings.context_window,
+            quality_mode=resolved_quality,
+            batch_size=settings.high_quality_batch_size,
+            auto_glossary=settings.high_quality_auto_glossary,
         )
 
     job = jobs.create_job(
@@ -1164,6 +1312,11 @@ async def media_transcribe_path_stream(
                     target_lang=target_job.target_lang,
                     context_window=settings.context_window,
                     start_index=start_index,
+                    quality_mode=_resolve_quality_mode(
+                        settings, source_type="local", override=body.quality_mode
+                    ),
+                    batch_size=settings.high_quality_batch_size,
+                    auto_glossary=settings.high_quality_auto_glossary,
                 )
 
             jobs.resume_job(existing, resume_runner)
@@ -1180,6 +1333,7 @@ async def media_transcribe_path_stream(
         media_path=media_path,
         source_lang=body.source_lang,
         target_lang=body.target_lang,
+        quality_mode=body.quality_mode,
         origin="interactive",
     )
     return StreamingResponse(
@@ -1194,6 +1348,7 @@ async def srt_translate_job_stream(
     file: UploadFile = File(...),
     source_lang: str | None = Query(default=None),
     target_lang: str | None = Query(default=None),
+    quality_mode: QualityMode | None = Query(default=None),
 ):
     """上傳 SRT / VTT 檔案，背景執行翻譯並以 NDJSON 串流回傳（支援重新整理續接）。"""
     settings = get_settings()
@@ -1201,6 +1356,9 @@ async def srt_translate_job_stream(
     jobs = _get_jobs(request)
     src = source_lang or settings.source_lang
     tgt = target_lang or settings.target_lang
+    resolved_quality = _resolve_quality_mode(
+        settings, source_type="srt", override=quality_mode
+    )
 
     entries = await _read_subtitle_file(file)
     filename = file.filename or "subtitles.srt"
@@ -1214,6 +1372,9 @@ async def srt_translate_job_stream(
             source_lang=src,
             target_lang=tgt,
             context_window=settings.context_window,
+            quality_mode=resolved_quality,
+            batch_size=settings.high_quality_batch_size,
+            auto_glossary=settings.high_quality_auto_glossary,
         )
 
     job = jobs.create_job(

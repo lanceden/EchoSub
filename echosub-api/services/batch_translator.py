@@ -1,0 +1,400 @@
+"""高品質批次字幕翻譯引擎（批次上下文 + TSV 索引防錯行 + 自動術語表抽取）。"""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Literal
+
+from services.srt import SubtitleEntry
+from services.translator import (
+    TranslatorBackend,
+    _is_hymt_model,
+    _lang_label,
+    _match_glossary,
+)
+
+logger = logging.getLogger(__name__)
+
+QualityMode = Literal["fast", "high"]
+
+MIN_BATCH_SIZE = 10
+MAX_BATCH_SIZE = 120
+DEFAULT_BATCH_SIZE = 40
+_PREV_CONTEXT_LINES = 3
+
+_CODE_FENCE_RE = re.compile(r"^```[a-zA-Z0-9_-]*\s*|\s*```$", re.MULTILINE)
+_TSV_LINE_RE = re.compile(r"^\s*(\d+)\t(.*)$")
+_FALLBACK_SPACE_LINE_RE = re.compile(r"^\s*(\d+)\s{2,}(.+)$")
+
+
+def clamp_batch_size(value: int | None) -> int:
+    if value is None:
+        return DEFAULT_BATCH_SIZE
+    return max(MIN_BATCH_SIZE, min(MAX_BATCH_SIZE, int(value)))
+
+
+def supports_batch_translation(translator: TranslatorBackend) -> bool:
+    """判斷目前翻譯引擎是否支援高品質批次上下文翻譯。
+
+    HY-MT 與 TranslateGemma 屬於單句專用翻譯模型，不適合批次 TSV 格式。
+    """
+    model_lower = (translator.model_name or "").lower()
+    if _is_hymt_model(model_lower) or "translategemma" in model_lower:
+        return False
+    # 確認子類別已覆寫 generate_text
+    return type(translator).generate_text is not TranslatorBackend.generate_text
+
+
+def _merge_glossaries(
+    user_glossary: list[dict[str, str]] | None,
+    auto_glossary: list[dict[str, str]] | None,
+) -> list[dict[str, str]]:
+    """合併使用者詞彙表與自動抽取詞彙表（使用者既有詞條優先）。"""
+    merged: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for source_list in (user_glossary or [], auto_glossary or []):
+        for item in source_list:
+            src = str(item.get("source", "")).strip()
+            tgt = str(item.get("target", "")).strip()
+            if not src or not tgt:
+                continue
+            key = src.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append({"source": src, "target": tgt})
+    return merged
+
+
+def _strip_code_fences(raw: str) -> str:
+    cleaned = raw.strip()
+    if "</think>" in cleaned:
+        cleaned = cleaned.split("</think>", 1)[1].strip()
+    if cleaned.startswith("```"):
+        cleaned = _CODE_FENCE_RE.sub("", cleaned).strip()
+    return cleaned
+
+
+def parse_tsv_translations(raw: str, expected_count: int) -> dict[int, str]:
+    """解析模型輸出的 `index<TAB>translation` TSV，只收錄合法範圍內且不重複的索引。"""
+    cleaned = _strip_code_fences(raw)
+    if not cleaned:
+        return {}
+
+    parsed: dict[int, str] = {}
+    duplicates: set[int] = set()
+
+    for line in cleaned.splitlines():
+        if not line.strip():
+            continue
+        match = _TSV_LINE_RE.match(line)
+        if not match:
+            match = _FALLBACK_SPACE_LINE_RE.match(line)
+        if not match:
+            continue
+        idx = int(match.group(1))
+        text = match.group(2).strip()
+        if idx < 0 or idx >= expected_count:
+            continue
+        if idx in parsed:
+            duplicates.add(idx)
+            continue
+        if text:
+            parsed[idx] = text
+
+    for dup in duplicates:
+        parsed.pop(dup, None)
+    return parsed
+
+
+def _parse_glossary_tsv(raw: str, *, max_items: int = 35) -> list[dict[str, str]]:
+    cleaned = _strip_code_fences(raw)
+    if not cleaned:
+        return []
+
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for line in cleaned.splitlines():
+        if not line.strip():
+            continue
+        if "\t" in line:
+            parts = line.split("\t", 1)
+        elif "=>" in line:
+            parts = line.split("=>", 1)
+        elif "->" in line:
+            parts = line.split("->", 1)
+        else:
+            continue
+        src = parts[0].strip().lstrip("-•* ").strip()
+        tgt = parts[1].strip()
+        if not src or not tgt or len(src) > 60 or len(tgt) > 60:
+            continue
+        if src.lower() in {"source", "term", "original", "原文"}:
+            continue
+        key = src.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        results.append({"source": src, "target": tgt})
+        if len(results) >= max_items:
+            break
+    return results
+
+
+async def extract_auto_glossary(
+    translator: TranslatorBackend,
+    entries: list[SubtitleEntry],
+    *,
+    source_lang: str,
+    target_lang: str,
+    existing_glossary: list[dict[str, str]] | None = None,
+) -> list[dict[str, str]]:
+    """從字幕中抽取主要人名、地名與專有名詞對照，維持整部影片譯名一致。"""
+    if not entries or not supports_batch_translation(translator):
+        return list(existing_glossary or [])
+
+    # 挑選代表性樣本（前 80 句 + 中後段均勻抽樣），控制輸入長度約 5000 字元內
+    sample_indices: list[int] = list(range(min(80, len(entries))))
+    if len(entries) > 80:
+        step = max(1, (len(entries) - 80) // 60)
+        sample_indices.extend(range(80, len(entries), step))
+
+    sample_lines: list[str] = []
+    total_chars = 0
+    for idx in sample_indices:
+        line = " ".join(entries[idx].text.split())
+        if not line:
+            continue
+        if total_chars + len(line) > 5000:
+            break
+        sample_lines.append(line)
+        total_chars += len(line) + 1
+
+    if not sample_lines:
+        return list(existing_glossary or [])
+
+    src_label = _lang_label(source_lang)
+    tgt_label = _lang_label(target_lang)
+    system_prompt = (
+        "You are a professional subtitle localization editor. "
+        "Extract recurring proper nouns (character names, places, organizations, "
+        "titles, domain terms) that need consistent translation across an episode."
+    )
+    user_prompt = (
+        f"Source language: {src_label}\n"
+        f"Target language: {tgt_label}\n\n"
+        "Output AT MOST 35 key proper nouns in TSV format: `source<TAB>target`, one per line.\n"
+        "Rules:\n"
+        "- Only include names/terms that actually appear in the dialogue and need consistent translation.\n"
+        "- For multi-word character names (e.g. `Marie Colbert`), ALSO output the standalone first name "
+        "(e.g. `Marie`) on its own line with the matching translation so short mentions stay consistent.\n"
+        "- Skip common everyday words.\n"
+        "- Output ONLY the TSV lines with no header, numbering, or explanation.\n"
+        "- If there are no notable proper nouns, output nothing.\n\n"
+        "Dialogue sample:\n"
+        + "\n".join(sample_lines)
+    )
+
+    try:
+        raw = await translator.generate_text(
+            system_prompt,
+            user_prompt,
+            max_tokens=768,
+            temperature=0.1,
+            target_lang=target_lang,
+        )
+        extracted = _parse_glossary_tsv(raw)
+        if extracted:
+            logger.info("自動抽取 %d 筆專有名詞詞條", len(extracted))
+        return _merge_glossaries(existing_glossary, extracted)
+    except Exception:
+        logger.warning("自動抽取術語表失敗，略過並繼續翻譯", exc_info=True)
+        return list(existing_glossary or [])
+
+
+def _build_batch_prompts(
+    batch_texts: list[str],
+    *,
+    source_lang: str,
+    target_lang: str,
+    prev_context: list[str] | None = None,
+    glossary: list[dict[str, str]] | None = None,
+) -> tuple[str, str]:
+    src_label = _lang_label(source_lang)
+    tgt_label = _lang_label(target_lang)
+
+    joined_batch = "\n".join(batch_texts)
+    matched_terms = _match_glossary(joined_batch, glossary)
+
+    system_prompt = (
+        f"You are an expert subtitle translator translating from {src_label} into natural, "
+        f"idiomatic {tgt_label}. Preserve conversational tone, pronouns, and speaker nuance. "
+        "Strictly follow the index-keyed TSV output format."
+    )
+
+    blocks: list[str] = []
+    if matched_terms:
+        terms_lines = "\n".join(f"- {s} => {t}" for s, t in matched_terms)
+        blocks.append(f"Glossary (use these exact translations):\n{terms_lines}")
+
+    if prev_context:
+        ctx_lines = "\n".join(prev_context[-_PREV_CONTEXT_LINES:])
+        blocks.append(f"Previous dialogue (context only, do NOT translate):\n{ctx_lines}")
+
+    tsv_input = "\n".join(
+        f"{idx}\t{' '.join(text.splitlines()).strip()}"
+        for idx, text in enumerate(batch_texts)
+    )
+    blocks.append(
+        f"Translate ALL {len(batch_texts)} lines below (indices 0 to {len(batch_texts) - 1}).\n"
+        "Output format rules:\n"
+        "- Output EXACTLY one line per input entry: `<index><TAB><translation>`.\n"
+        "- Keep every index from 0 to "
+        f"{len(batch_texts) - 1} in order. Never merge two lines or split one line.\n"
+        "- Do NOT wrap in markdown code fences, and do NOT add any commentary.\n\n"
+        f"{tsv_input}"
+    )
+
+    return system_prompt, "\n\n".join(blocks)
+
+
+async def _translate_single_batch_raw(
+    translator: TranslatorBackend,
+    batch_texts: list[str],
+    *,
+    source_lang: str,
+    target_lang: str,
+    prev_context: list[str] | None = None,
+    glossary: list[dict[str, str]] | None = None,
+) -> dict[int, str]:
+    system_prompt, user_prompt = _build_batch_prompts(
+        batch_texts,
+        source_lang=source_lang,
+        target_lang=target_lang,
+        prev_context=prev_context,
+        glossary=glossary,
+    )
+    # 估算足夠的輸出 token 上限（每句約 64–96 tokens，上限 8192）
+    max_tokens = min(8192, max(1024, len(batch_texts) * 96))
+    raw = await translator.generate_text(
+        system_prompt,
+        user_prompt,
+        max_tokens=max_tokens,
+        temperature=0.2,
+        target_lang=target_lang,
+    )
+    parsed = parse_tsv_translations(raw, len(batch_texts))
+    return {
+        idx: translator.postprocess(text, target_lang)
+        for idx, text in parsed.items()
+        if translator.postprocess(text, target_lang).strip()
+    }
+
+
+async def translate_batch(
+    translator: TranslatorBackend,
+    entries: list[SubtitleEntry],
+    *,
+    batch_start: int,
+    batch_end: int,
+    source_lang: str,
+    target_lang: str,
+    glossary: list[dict[str, str]] | None = None,
+    context_window: int = 1,
+    _allow_split: bool = True,
+) -> list[str]:
+    """翻譯 entries[batch_start:batch_end]，保證回傳長度與順序完全一致。
+
+    先以 TSV 批次翻譯；若缺漏少數句子則單句補翻；若大量缺漏且批次夠大則拆半重試，
+    最終由 safe_translate 兜底，確保絕不靜默錯行。
+    """
+    slice_entries = entries[batch_start:batch_end]
+    count = len(slice_entries)
+    if count == 0:
+        return []
+
+    batch_texts = [e.text for e in slice_entries]
+    prev_context = [
+        entries[i].text
+        for i in range(max(0, batch_start - _PREV_CONTEXT_LINES), batch_start)
+    ]
+
+    results: dict[int, str] = {}
+    try:
+        results = await _translate_single_batch_raw(
+            translator,
+            batch_texts,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            prev_context=prev_context,
+            glossary=glossary,
+        )
+    except Exception:
+        logger.warning(
+            "批次翻譯失敗（%d–%d），改以拆批或單句模式重試",
+            batch_start + 1,
+            batch_end,
+            exc_info=True,
+        )
+        results = {}
+
+    missing = [i for i in range(count) if i not in results]
+
+    # 若缺失比例過高（> 25%）且批次夠大，拆成兩半各重試一次
+    if missing and _allow_split and count >= 12 and len(missing) > max(3, count // 4):
+        mid = batch_start + count // 2
+        logger.info(
+            "批次 %d–%d 缺漏 %d/%d 句，拆半重試",
+            batch_start + 1,
+            batch_end,
+            len(missing),
+            count,
+        )
+        first_half = await translate_batch(
+            translator,
+            entries,
+            batch_start=batch_start,
+            batch_end=mid,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            glossary=glossary,
+            context_window=context_window,
+            _allow_split=False,
+        )
+        second_half = await translate_batch(
+            translator,
+            entries,
+            batch_start=mid,
+            batch_end=batch_end,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            glossary=glossary,
+            context_window=context_window,
+            _allow_split=False,
+        )
+        return first_half + second_half
+
+    # 針對缺漏句逐句補翻
+    for local_idx in missing:
+        global_idx = batch_start + local_idx
+        prev_text = (
+            entries[global_idx - 1].text
+            if context_window > 0 and global_idx > 0
+            else None
+        )
+        next_text = (
+            entries[global_idx + 1].text
+            if context_window > 0 and global_idx + 1 < len(entries)
+            else None
+        )
+        results[local_idx] = await translator.safe_translate(
+            slice_entries[local_idx].text,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            prev_text=prev_text,
+            next_text=next_text,
+            glossary=glossary,
+        )
+
+    return [results[i] for i in range(count)]

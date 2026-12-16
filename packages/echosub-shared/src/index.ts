@@ -20,4 +20,11 @@ export {
   type JobSummaryData,
 } from "./components/SummaryModal";
 export { default as TranscriptSidebar } from "./components/TranscriptSidebar";
+export {
+  default as TranslationQualityPopover,
+  DEFAULT_QUALITY_SETTINGS,
+  type TranslationQualityMode,
+  type TranslationQualitySettings,
+  type TranslationSourceTab,
+} from "./components/TranslationQualityPopover";
 export * from "./components/ServerModelStatus";

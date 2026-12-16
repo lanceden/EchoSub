@@ -17,6 +17,11 @@ from config import (
     load_settings,
     write_env_file,
 )
+from services.batch_translator import (
+    QualityMode,
+    clamp_batch_size,
+    supports_batch_translation,
+)
 from services.capabilities import (
     local_model_available,
     local_model_downloaded,
@@ -48,7 +53,20 @@ class SettingsUpdateRequest(BaseModel):
     target_lang: str | None = None
     preload_on_startup: bool | None = None
     auto_summary: Literal["off", "queue", "all"] | None = None
+    online_translation_quality: QualityMode | None = None
+    local_translation_quality: QualityMode | None = None
+    srt_translation_quality: QualityMode | None = None
+    high_quality_batch_size: int | None = None
+    high_quality_auto_glossary: bool | None = None
     load_now: bool = False
+
+
+class QualitySettingsUpdateRequest(BaseModel):
+    online_translation_quality: QualityMode | None = None
+    local_translation_quality: QualityMode | None = None
+    srt_translation_quality: QualityMode | None = None
+    high_quality_batch_size: int | None = None
+    high_quality_auto_glossary: bool | None = None
 
 
 class ListModelsRequest(BaseModel):
@@ -103,14 +121,79 @@ def _serialize_settings(settings: Settings, env_file: Path) -> dict:
         "target_lang": settings.target_lang,
         "preload_on_startup": settings.preload_on_startup,
         "auto_summary": settings.auto_summary,
+        "online_translation_quality": settings.online_translation_quality,
+        "local_translation_quality": settings.local_translation_quality,
+        "srt_translation_quality": settings.srt_translation_quality,
+        "high_quality_batch_size": clamp_batch_size(settings.high_quality_batch_size),
+        "high_quality_auto_glossary": settings.high_quality_auto_glossary,
     }
+
+
+def _supports_high_quality_batch(request: Request, settings: Settings) -> bool:
+    translator: TranslatorBackend | None = getattr(
+        request.app.state, "translator", None
+    )
+    if translator is not None:
+        return supports_batch_translation(translator)
+    return supports_batch_translation(create_translator(settings))
 
 
 @router.get("/settings")
 async def get_app_settings(request: Request):
     env_file = _get_env_file(request)
     settings = load_settings(env_file) if env_file != ENV_FILE else get_settings()
-    return {**_serialize_settings(settings, env_file), **await _capabilities(settings.local_model_id)}
+    return {
+        **_serialize_settings(settings, env_file),
+        **await _capabilities(settings.local_model_id),
+        "supports_high_quality_batch": _supports_high_quality_batch(request, settings),
+    }
+
+
+@router.patch("/settings/quality")
+async def update_quality_settings(
+    request: Request, body: QualitySettingsUpdateRequest
+):
+    """快速更新翻譯品質預設行為，寫入 .env 且不重啟翻譯引擎。"""
+    env_file = _get_env_file(request)
+    current = load_settings(env_file) if env_file != ENV_FILE else get_settings()
+
+    online_q = body.online_translation_quality or current.online_translation_quality
+    local_q = body.local_translation_quality or current.local_translation_quality
+    srt_q = body.srt_translation_quality or current.srt_translation_quality
+    batch_size = clamp_batch_size(
+        body.high_quality_batch_size
+        if body.high_quality_batch_size is not None
+        else current.high_quality_batch_size
+    )
+    auto_glossary = (
+        body.high_quality_auto_glossary
+        if body.high_quality_auto_glossary is not None
+        else current.high_quality_auto_glossary
+    )
+
+    write_env_file(
+        env_file,
+        {
+            "ONLINE_TRANSLATION_QUALITY": online_q,
+            "LOCAL_TRANSLATION_QUALITY": local_q,
+            "SRT_TRANSLATION_QUALITY": srt_q,
+            "HIGH_QUALITY_BATCH_SIZE": str(batch_size),
+            "HIGH_QUALITY_AUTO_GLOSSARY": "true" if auto_glossary else "false",
+        },
+    )
+
+    if env_file == ENV_FILE:
+        get_settings.cache_clear()
+        new_settings = get_settings()
+    else:
+        new_settings = load_settings(env_file)
+
+    return {
+        "settings": _serialize_settings(new_settings, env_file),
+        "supports_high_quality_batch": _supports_high_quality_batch(
+            request, new_settings
+        ),
+    }
 
 
 @router.post("/settings")
@@ -144,6 +227,25 @@ async def update_app_settings(request: Request, body: SettingsUpdateRequest):
         body.auto_summary
         if body.auto_summary is not None
         else current.auto_summary
+    )
+    online_translation_quality = (
+        body.online_translation_quality or current.online_translation_quality
+    )
+    local_translation_quality = (
+        body.local_translation_quality or current.local_translation_quality
+    )
+    srt_translation_quality = (
+        body.srt_translation_quality or current.srt_translation_quality
+    )
+    high_quality_batch_size = clamp_batch_size(
+        body.high_quality_batch_size
+        if body.high_quality_batch_size is not None
+        else current.high_quality_batch_size
+    )
+    high_quality_auto_glossary = (
+        body.high_quality_auto_glossary
+        if body.high_quality_auto_glossary is not None
+        else current.high_quality_auto_glossary
     )
 
     # 若未傳入新 API Key，保留既有設定值（避免編輯其他欄位時意外清空金鑰）
@@ -181,6 +283,11 @@ async def update_app_settings(request: Request, body: SettingsUpdateRequest):
         "SOURCE_LANG": source_lang,
         "TARGET_LANG": target_lang,
         "AUTO_SUMMARY": auto_summary,
+        "ONLINE_TRANSLATION_QUALITY": online_translation_quality,
+        "LOCAL_TRANSLATION_QUALITY": local_translation_quality,
+        "SRT_TRANSLATION_QUALITY": srt_translation_quality,
+        "HIGH_QUALITY_BATCH_SIZE": str(high_quality_batch_size),
+        "HIGH_QUALITY_AUTO_GLOSSARY": "true" if high_quality_auto_glossary else "false",
     }
     write_env_file(env_file, updates)
 
@@ -228,6 +335,7 @@ async def update_app_settings(request: Request, body: SettingsUpdateRequest):
 
     return {
         "settings": _serialize_settings(new_settings, env_file),
+        "supports_high_quality_batch": supports_batch_translation(new_translator),
         "health": {
             "status": "ok",
             "configured": is_configured(env_file),

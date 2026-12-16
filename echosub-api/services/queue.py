@@ -214,6 +214,7 @@ class QueueManager:
 
     async def _default_start_item_job(self, item: dict) -> TranslationJob:
         from routes.translate import (
+            _resolve_job_quality_mode,
             _run_translation_into_job,
             launch_media_path_job,
             launch_url_job,
@@ -248,6 +249,9 @@ class QueueManager:
                         target_lang=target_job.target_lang,
                         context_window=settings.context_window,
                         start_index=start_index,
+                        quality_mode=_resolve_job_quality_mode(settings, target_job),
+                        batch_size=settings.high_quality_batch_size,
+                        auto_glossary=settings.high_quality_auto_glossary,
                     )
 
                 existing.origin = "queue"

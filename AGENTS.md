@@ -86,6 +86,7 @@ pnpm verify                                    # hygiene + shared + desktop + ui
 
 ## 慣例
 
+- **專案記憶（Memory Protocol）**：開啟新任務或新對話時，優先讀取 `.agents/memory/`；完成階段性開發或修改重要架構後，主動更新 `.agents/memory/active-context.md`（若有新踩坑經驗則追加至 `.agents/memory/lessons-learned.md`），詳見 [.agents/rules/memory-protocol.md](./.agents/rules/memory-protocol.md)。
 - **語言**：UI 文字、註解、文件、使用者訊息一律使用**繁體中文（台灣用語）**；程式識別字使用英文。
 - **Commit 訊息**：Conventional Commits 英文格式，例如 `fix(api): ...`、`feat(ui): ...`、`fix(player): ...`。
 - **版本號**：發版時需同步更新 `echosub-desktop/package.json` 與 `echosub-extension/manifest.json` 的 `version`；推送 `v*` tag 會觸發 `.github/workflows/release.yml` 打包 Windows 免安裝版與擴充套件 zip。

@@ -81,6 +81,7 @@ async def main() -> None:
                 quality_mode="high",
                 batch_size=settings.high_quality_batch_size,
                 auto_glossary=settings.high_quality_auto_glossary,
+                asr_source=True,
             )
         finally:
             await translator.aclose()

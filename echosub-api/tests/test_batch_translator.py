@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from config import Settings
 from routes.settings import router as settings_router
-from routes.translate import _run_translation_into_job
+from routes.translate import _run_translation_into_job, launch_media_path_job
 from services.batch_translator import (
     align_batch_end,
     extract_auto_glossary,
@@ -337,3 +337,59 @@ def test_proofread_keeps_text_when_model_fails():
             raise RuntimeError("boom")
 
     assert _proofread(Failing(Settings()), _NAMES) == _NAMES
+
+
+@pytest.mark.parametrize(
+    "asr_source, start_index, expected",
+    [(True, 0, "Glazer's dead."), (False, 0, "Laser's dead."), (True, 1, "Laser's dead.")],
+)
+def test_job_proofreads_only_fresh_asr_text(tmp_path: Path, asr_source, start_index, expected):
+    jobs = JobManager(db_path=tmp_path / "t.db", cache_dir=tmp_path / "cache")
+    translator = FakeBatchTranslator(Settings())
+    proofreads = asr_source and start_index == 0
+    lines = 5 - start_index
+    translator.batch_responses = (["3\tLaser\tGlazer"] if proofreads else []) + [
+        "\n".join(f"{i}\t譯{i}" for i in range(lines))
+    ]
+    job = TranslationJob(job_id="p-1", kind="media", source_label="a.mp4")
+    asyncio.run(
+        _run_translation_into_job(
+            job, _make_entries(_NAMES), translator, jobs=jobs,
+            source_lang="en", target_lang="zh-TW", context_window=1,
+            start_index=start_index, quality_mode="high",
+            auto_glossary=False, asr_source=asr_source,
+        )
+    )
+    assert job.source_entries[3]["text"] == expected
+    assert next(c for c in job.cues if c["index"] == 4)["en"] == expected
+    stored, _ = jobs._db.load_job_content("p-1")
+    assert stored[3]["text"] == expected
+
+
+def test_media_path_job_marks_whisper_text_for_proofreading(tmp_path: Path):
+    class FakeTranscriber:
+        async def transcribe(self, path, *, language=None, on_progress=None):
+            return "en", _make_entries(_NAMES)
+
+    settings = Settings(high_quality_auto_glossary=False, local_translation_quality="high")
+    jobs = JobManager(db_path=tmp_path / "t.db", cache_dir=tmp_path / "cache")
+    translator = FakeBatchTranslator(settings)
+    translator.batch_responses = [
+        "3\tLaser\tGlazer",
+        "\n".join(f"{i}\t譯{i}" for i in range(5)),
+    ]
+
+    async def run():
+        job = launch_media_path_job(
+            jobs=jobs,
+            translator=translator,
+            transcriber=FakeTranscriber(),
+            settings=settings,
+            media_path=tmp_path / "a.mp4",
+        )
+        async for _ in jobs.stream_events(job):
+            pass
+        return job
+
+    job = asyncio.run(run())
+    assert job.cues[3]["en"] == "Glazer's dead."

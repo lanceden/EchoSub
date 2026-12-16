@@ -292,6 +292,79 @@ async def _translate_single_batch_raw(
     }
 
 
+def _match_end_punctuation(source: str, result: str, target_lang: str) -> str:
+    """只翻一句時模型常省略句尾標點，中日文依原文補上，與整批翻譯的字幕一致。"""
+    if not result or not target_lang.lower().startswith(("zh", "ja")):
+        return result
+    mark = {".": "。", "?": "？", "!": "！"}.get(source.strip()[-1:])
+    if not mark or result[-1] in "。？！…」』）.?!—～":
+        return result
+    return result + mark
+
+
+async def retranslate_in_window(
+    translator: TranslatorBackend,
+    texts: list[str],
+    position: int,
+    *,
+    source_lang: str,
+    target_lang: str,
+    window_size: int | None = None,
+    glossary: list[dict[str, str]] | None = None,
+    instruction: str | None = None,
+) -> str | None:
+    """單句重翻用：把 texts[position] 附近的一整段當上下文，只請模型輸出目標句。
+
+    只看前後各一句時，模型常缺少劇情線索而誤解多義詞，且後文比前文更重要，
+    因此視窗取目標句前 1/4、後 3/4。失敗或輸出格式不符時回傳 None，由呼叫端改走單句翻譯。
+    """
+    size = clamp_batch_size(window_size)
+    start = max(0, min(position - size // 4, len(texts) - size))
+    local_idx = position - start
+    window = texts[start : start + size]
+
+    system_prompt = (
+        f"You are an expert subtitle translator translating from {_lang_label(source_lang)} "
+        f"into natural, idiomatic {_lang_label(target_lang)}. "
+        "Preserve conversational tone, pronouns, and speaker nuance."
+    )
+    blocks: list[str] = []
+    matched_terms = _match_glossary(texts[position], glossary)
+    if matched_terms:
+        terms_lines = "\n".join(f"- {s} => {t}" for s, t in matched_terms)
+        blocks.append(f"Glossary (use these exact translations):\n{terms_lines}")
+    dialogue = "\n".join(
+        f"{idx}\t{' '.join(text.split())}" for idx, text in enumerate(window)
+    )
+    blocks.append(f"Dialogue (read all of it to understand the scene):\n{dialogue}")
+    note = " ".join((instruction or "").split())
+    if note:
+        blocks.append(f"Additional instruction: {note}")
+    blocks.append(
+        f"Translate ONLY line {local_idx}. Output only its translation, "
+        "with no index, explanation or quotes."
+    )
+
+    try:
+        raw = await translator.generate_text(
+            system_prompt,
+            "\n\n".join(blocks),
+            max_tokens=1024,
+            temperature=0.2,
+            target_lang=target_lang,
+        )
+    except Exception:
+        logger.warning("帶上下文重翻失敗（第 %d 句），改用單句翻譯", position + 1, exc_info=True)
+        return None
+
+    lines = [line for line in _strip_code_fences(raw).splitlines() if line.strip()]
+    if len(lines) != 1:
+        return None
+    text = re.sub(rf"^\s*{local_idx}(?:\t|[.:：]\s)", "", lines[0])
+    result = translator.postprocess(text, target_lang).strip()
+    return _match_end_punctuation(texts[position], result, target_lang) or None
+
+
 async def translate_batch(
     translator: TranslatorBackend,
     entries: list[SubtitleEntry],

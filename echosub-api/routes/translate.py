@@ -23,6 +23,7 @@ from services.batch_translator import (
     QualityMode,
     clamp_batch_size,
     extract_auto_glossary,
+    retranslate_in_window,
     supports_batch_translation,
     translate_batch,
 )
@@ -711,15 +712,35 @@ async def retranslate_job_cue(
     if translator.status != "ready":
         await translator.load()
 
-    zh = await translator.safe_translate(
-        source_text,
-        source_lang=job.source_lang or settings.source_lang,
-        target_lang=job.target_lang or settings.target_lang,
-        prev_text=prev_text,
-        next_text=next_text,
-        glossary=jobs.get_glossary(),
-        instruction=body.instruction if body else None,
-    )
+    source_lang = job.source_lang or settings.source_lang
+    target_lang = job.target_lang or settings.target_lang
+    glossary = jobs.get_glossary()
+    instruction = body.instruction if body else None
+
+    zh = None
+    # 不分快速／高品質模式：帶整段上下文但只輸出一句，速度接近單句翻譯
+    if len(job.cues) >= 4 and supports_batch_translation(translator):
+        zh = await retranslate_in_window(
+            translator,
+            [str(c.get("en") or "") for c in job.cues],
+            target_pos,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            window_size=settings.high_quality_batch_size,
+            glossary=glossary,
+            instruction=instruction,
+        )
+
+    if zh is None:
+        zh = await translator.safe_translate(
+            source_text,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            prev_text=prev_text,
+            next_text=next_text,
+            glossary=glossary,
+            instruction=instruction,
+        )
 
     updated = jobs.update_cue(job_id, cue_index, zh=zh)
     if updated is None:

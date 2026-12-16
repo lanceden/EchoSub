@@ -64,6 +64,11 @@ MAX_CUE_CHARS_CJK = 28
 MAX_CUE_WORDS = 14
 PAUSE_SPLIT_SECONDS = 0.3
 
+# 規則整理
+MIN_CUE_SECONDS = 0.7
+DUPLICATE_GAP_SECONDS = 1.0
+FRAGMENT_GAP_SECONDS = 0.3
+
 # (已辨識到的秒數, 音訊總秒數)
 ProgressCallback = Callable[[float, float], None]
 
@@ -164,6 +169,80 @@ def _merge_orphan_groups(groups: list[list[Any]]) -> list[list[Any]]:
     return merged
 
 
+def _merge_duplicates(
+    cues: list[tuple[float, float, str]],
+) -> list[tuple[float, float, str]]:
+    """併掉相鄰的相同原文（忽略大小寫與標點），例如連喊好幾次的同一句。"""
+    out: list[tuple[float, float, str]] = []
+    previous_key = ""
+    for start, end, text in cues:
+        key = "".join(ch for ch in text.casefold() if ch.isalnum())
+        if out and key and key == previous_key:
+            last_start, last_end, last_text = out[-1]
+            union_end = max(last_end, end)
+            if (
+                start - last_end < DUPLICATE_GAP_SECONDS
+                and union_end - last_start <= MAX_CUE_SECONDS + 1e-6
+            ):
+                out[-1] = (last_start, union_end, last_text)
+                continue
+        out.append((start, end, text))
+        previous_key = key
+    return out
+
+
+def _join_cues(left: str, right: str) -> str:
+    return f"{left}{right}" if _is_cjk(left + right) else f"{left} {right}"
+
+
+def _tidy_cues(cues: list[tuple[float, float, str]]) -> list[tuple[float, float, str]]:
+    """併掉連續重複、延長過短字幕，仍過短的碎片併入鄰居。起點一律不提前。"""
+    cues = _merge_duplicates(cues)
+
+    # [起點, 延長後終點, 原始終點, 文字]
+    items: list[list[Any]] = []
+    for i, (start, end, text) in enumerate(cues):
+        limit = start + MIN_CUE_SECONDS
+        if i + 1 < len(cues):
+            limit = min(limit, cues[i + 1][0])
+        items.append([start, max(end, limit), end, text])
+
+    def joined(left: list[Any], right: list[Any]) -> list[Any] | None:
+        if right[0] - left[2] >= FRAGMENT_GAP_SECONDS - 1e-6:
+            return None
+        start = min(left[0], right[0])
+        end = max(left[1], right[1])
+        text = _join_cues(left[3], right[3])
+        if not _fits_limits(text, end - start, len(text.split())):
+            return None
+        return [start, end, max(left[2], right[2]), text]
+
+    i = 0
+    while i < len(items):
+        start, end = items[i][0], items[i][1]
+        if end - start >= MIN_CUE_SECONDS - 1e-6:
+            i += 1
+            continue
+        back = joined(items[i - 1], items[i]) if i > 0 else None
+        forward = joined(items[i], items[i + 1]) if i + 1 < len(items) else None
+        if back and forward:
+            # 前一句還沒講完時，碎片是在接續它；否則併入間隔較小的一條
+            unfinished = not items[i - 1][3].endswith(_SENTENCE_END_CHARS)
+            gap_back = start - items[i - 1][2]
+            gap_forward = items[i + 1][0] - items[i][2]
+            if unfinished or gap_back <= gap_forward:
+                forward = None
+            else:
+                back = None
+        if back:
+            items[i - 1 : i + 1] = [back]
+        elif forward:
+            items[i : i + 2] = [forward]
+        else:
+            i += 1
+    return [(item[0], item[1], item[3]) for item in items]
+
+
 def _report_segment_progress(
     segments: Any, duration: float, on_progress: ProgressCallback
 ) -> Iterator[Any]:
@@ -185,7 +264,7 @@ def _segments_to_entries(
     max_word_gap: float = 2.0,
 ) -> list[SubtitleEntry]:
     """將 faster-whisper 輸出轉為字幕條目，優先採用詞級時間戳並切開跨靜音段的異常長句。"""
-    entries: list[SubtitleEntry] = []
+    cues: list[tuple[float, float, str]] = []
 
     for seg in segments:
         words = getattr(seg, "words", None) or []
@@ -215,14 +294,7 @@ def _segments_to_entries(
                     end = max(float(part[-1].end), start + 0.1)
                     if len(part) == 1:
                         end = min(end, start + MAX_CUE_SECONDS)
-                    entries.append(
-                        SubtitleEntry(
-                            index=len(entries) + 1,
-                            start=seconds_to_timestamp(start),
-                            end=seconds_to_timestamp(end),
-                            text=text,
-                        )
-                    )
+                    cues.append((start, end, text))
             continue
 
         text = str(getattr(seg, "text", "") or "").strip()
@@ -230,16 +302,17 @@ def _segments_to_entries(
             continue
         start = max(0.0, float(getattr(seg, "start", 0.0)))
         end = max(float(getattr(seg, "end", start)), start + 0.1)
-        entries.append(
-            SubtitleEntry(
-                index=len(entries) + 1,
-                start=seconds_to_timestamp(start),
-                end=seconds_to_timestamp(end),
-                text=text,
-            )
-        )
+        cues.append((start, end, text))
 
-    return entries
+    return [
+        SubtitleEntry(
+            index=i,
+            start=seconds_to_timestamp(start),
+            end=seconds_to_timestamp(end),
+            text=text,
+        )
+        for i, (start, end, text) in enumerate(_tidy_cues(cues), start=1)
+    ]
 
 
 class WhisperTranscriber:

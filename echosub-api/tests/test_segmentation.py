@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from services.transcriber import _segments_to_entries
+from services.transcriber import _segments_to_entries, _tidy_cues
 
 
 def _words(*items):
@@ -57,3 +57,35 @@ def test_single_overlong_word_is_clamped():
     assert [(e.start, e.end, e.text) for e in out] == [
         ("00:00:10,000", "00:00:16,000", "Alfred!")
     ]
+
+
+def test_tidy_merges_consecutive_duplicates():
+    cues = [(16.48, 16.90, "Todd, go!"), (17.72, 18.22, "todd go"), (18.70, 19.26, "Todd, go!")]
+    assert _tidy_cues(cues) == [(16.48, 19.26, "Todd, go!")]
+
+
+def test_tidy_keeps_duplicates_that_are_far_apart_or_too_long():
+    far = [(0.0, 1.0, "Quiet."), (3.0, 4.0, "Quiet.")]
+    assert _tidy_cues(far) == far
+    long = [(0.0, 3.5, "No!"), (4.0, 7.5, "No!")]
+    assert _tidy_cues(long) == long
+
+
+def test_tidy_extends_short_cue_without_moving_start_or_overlapping():
+    assert _tidy_cues([(1.0, 1.1, "Hi."), (5.0, 6.0, "Bye.")])[0] == (1.0, 1.7, "Hi.")
+    assert _tidy_cues([(1.0, 1.1, "Hi."), (1.4, 3.0, "a" * 56)])[0] == (1.0, 1.4, "Hi.")
+
+
+def test_tidy_never_shortens_when_next_starts_early():
+    out = _tidy_cues([(1.0, 1.5, "Hi."), (1.2, 3.0, "a" * 56)])
+    assert out[0] == (1.0, 1.5, "Hi.")
+
+
+def test_tidy_merges_fragment_into_closer_neighbor():
+    out = _tidy_cues([(0.0, 2.0, "I think"), (2.1, 2.3, "so."), (2.35, 4.0, "Let's go.")])
+    assert out == [(0.0, 2.35, "I think so."), (2.35, 4.0, "Let's go.")]
+
+
+def test_tidy_merges_fragment_into_nearer_neighbor_after_full_sentence():
+    out = _tidy_cues([(0.0, 2.0, "Stop."), (2.25, 2.3, "Now"), (2.35, 4.0, "we go.")])
+    assert out == [(0.0, 2.0, "Stop."), (2.25, 4.0, "Now we go.")]

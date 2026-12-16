@@ -56,6 +56,10 @@ _SENTENCE_END_CHARS = (".", "!", "?", "…", "。", "！", "？")
 
 _COMMA_CHARS = (",", "，", "、")
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+# 詞與詞之間不加空格的文字（韓文有空格，不在此列）
+_NO_SPACE_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
+# 以空格分詞的文字（拉丁、希臘、西里爾、韓文與數字）
+_SPACED_SCRIPT_RE = re.compile(r"[0-9A-Za-z\u00c0-\u052f\uac00-\ud7af]")
 
 # 單條字幕上限（中日韓文只套秒數與字元數）
 MAX_CUE_SECONDS = 6.0
@@ -109,11 +113,17 @@ def _fits_limits(text: str, duration: float, word_count: int) -> bool:
 
 def _glue_subwords(words: list[Any]) -> list[Any]:
     """Whisper 會把 three-day 拆成 " three"、"-day"；沒有前導空格的詞併回前一個詞，避免從中切開。
-    中日韓文的詞本來就不帶空格，維持原樣。"""
+    中日文、泰文等詞本來就不帶空格，維持原樣。"""
     glued: list[Any] = []
     for w in words:
         text = str(w.word)
-        if glued and not text[:1].isspace() and not _is_cjk(str(glued[-1].word) + text):
+        joined = f"{glued[-1].word}{text}" if glued else text
+        if (
+            glued
+            and not text[:1].isspace()
+            and _SPACED_SCRIPT_RE.search(joined)
+            and not _NO_SPACE_RE.search(joined)
+        ):
             prev = glued[-1]
             glued[-1] = SimpleNamespace(word=f"{prev.word}{text}", start=prev.start, end=w.end)
         else:
@@ -206,7 +216,7 @@ def _merge_duplicates(
 
 
 def _join_cues(left: str, right: str) -> str:
-    return f"{left}{right}" if _is_cjk(left + right) else f"{left} {right}"
+    return f"{left}{right}" if _NO_SPACE_RE.search(left + right) else f"{left} {right}"
 
 
 def _tidy_cues(cues: list[tuple[float, float, str]]) -> list[tuple[float, float, str]]:

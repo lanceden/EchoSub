@@ -96,3 +96,20 @@ def test_split_never_cuts_inside_a_hyphenated_word():
     words = [(f" w{i}", i * 1.0, i + 1.0) for i in range(5)]
     words += [(" three", 5.0, 6.0), ("-day", 6.0, 6.5), (" trip", 6.5, 7.0)]
     assert [e.text for e in _run(*words)] == ["w0 w1 w2 w3 w4", "three-day trip"]
+
+
+def test_tidy_keeps_space_when_merging_korean():
+    out = _tidy_cues([(0.0, 2.0, "안녕하세요"), (2.1, 2.3, "반갑습니다"), (2.35, 4.0, "끝.")])
+    assert [text for _, _, text in out] == ["안녕하세요 반갑습니다", "끝."]
+
+
+def test_split_never_cuts_inside_a_korean_word():
+    words = [(f" 가{i}", i * 1.0, i + 1.0) for i in range(5)]
+    words += [(" 저는", 5.0, 6.0), ("니다", 6.0, 6.5), (" 끝", 6.5, 7.0)]
+    assert [e.text for e in _run(*words)] == ["가0 가1 가2 가3 가4", "저는니다 끝"]
+
+
+def test_split_thai_tokens_without_spaces():
+    out = _run(*[("ไทย", i * 1.0, i + 1.0) for i in range(9)])
+    assert len(out) == 2
+    assert out[-1].end == "00:00:09,000"

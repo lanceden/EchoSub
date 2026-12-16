@@ -418,3 +418,25 @@ def test_proofread_prompt_lists_frequent_names_only():
     _proofread(t, texts)
     system_prompt = t.generate_calls[0][0]
     assert "Frequent names in this transcript: Glazer." in system_prompt
+
+
+@pytest.mark.parametrize("index", ["²", "①"])
+def test_proofread_survives_non_decimal_line_numbers(index):
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = [f"{index}\tLaser\tGlazer"]
+    assert _proofread(t, _NAMES) == _NAMES
+
+
+def test_proofread_does_not_treat_sentence_openers_as_names():
+    texts = ["Well, no.", "Well then.", "Well?", "Well!", "I will go now."]
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = ["4\twill\tWell"]
+    assert _proofread(t, texts) == texts
+    assert "Frequent names" not in t.generate_calls[0][0]
+
+
+@pytest.mark.parametrize("response", ["3\tLaser's\tGlazer", "3\tLaser's\tGlazer's", "3\tLaser\tGlazer"])
+def test_proofread_keeps_possessive_suffix(response):
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = [response]
+    assert _proofread(t, _NAMES)[3] == "Glazer's dead."

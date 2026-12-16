@@ -338,11 +338,25 @@ async def _translate_single_batch_raw(
 MIN_NAME_OCCURRENCES = 3
 MIN_NAME_SIMILARITY = 0.6
 PROOFREAD_CHUNK_LINES = 200
+_POSSESSIVE_RE = re.compile(r"['’]s$", re.IGNORECASE)
 _LATIN_RE = re.compile(r"[A-Za-z\u00c0-\u024f]")
 
 
 def _whole_word(term: str) -> str:
     return rf"(?<!\w){re.escape(term)}(?!\w)"
+
+
+def _is_mid_sentence(full_text: str, position: int) -> bool:
+    before = full_text[:position].rsplit("\n", 1)[-1].rstrip()
+    return bool(before) and not before.endswith(_SENTENCE_END_CHARS)
+
+
+def _is_established_name(term: str, full_text: str) -> bool:
+    """出現夠多次，且至少一次在句中以此寫法出現（排除只因位在句首而大寫的詞）。"""
+    matches = list(re.finditer(_whole_word(term), full_text))
+    return len(matches) >= MIN_NAME_OCCURRENCES and any(
+        _is_mid_sentence(full_text, m.start()) for m in matches
+    )
 
 
 def _is_safe_correction(line: str, full_text: str, heard: str, correct: str) -> bool:
@@ -353,13 +367,13 @@ def _is_safe_correction(line: str, full_text: str, heard: str, correct: str) -> 
         return False
     # 聽錯的詞與正確的詞發音、拼法會相近；差很多代表模型在換角色，不是訂正
     heard_key, correct_key = heard.casefold(), correct.casefold()
-    if heard_key.removesuffix("'s") == correct_key:
+    if heard_key == correct_key:
         return False
     if SequenceMatcher(None, heard_key, correct_key).ratio() < MIN_NAME_SIMILARITY:
         return False
     if not re.search(_whole_word(heard), line, re.IGNORECASE):
         return False
-    return len(re.findall(_whole_word(correct), full_text)) >= MIN_NAME_OCCURRENCES
+    return _is_established_name(correct, full_text)
 
 
 def _frequent_names(full_text: str, *, limit: int = 40) -> list[str]:
@@ -369,7 +383,7 @@ def _frequent_names(full_text: str, *, limit: int = 40) -> list[str]:
     return [
         word
         for word, count in capitalized.most_common()
-        if count >= MIN_NAME_OCCURRENCES and count > lowercase[word.lower()] * 3
+        if count > lowercase[word.lower()] * 3 and _is_established_name(word, full_text)
     ][:limit]
 
 
@@ -421,10 +435,12 @@ async def proofread_names(
 
         for row in _strip_code_fences(raw).splitlines():
             parts = [part.strip() for part in row.split("\t")]
-            if len(parts) != 3 or not parts[0].isdigit() or int(parts[0]) >= len(chunk):
+            if len(parts) != 3 or not parts[0].isdecimal() or int(parts[0]) >= len(chunk):
                 continue
             index = chunk_start + int(parts[0])
-            heard, correct = parts[1], parts[2]
+            # 所有格只比對與替換詞幹，保留原本的 's
+            heard = _POSSESSIVE_RE.sub("", parts[1])
+            correct = _POSSESSIVE_RE.sub("", parts[2])
             line = result[index].text
             if not _is_safe_correction(line, full_text, heard, correct):
                 continue

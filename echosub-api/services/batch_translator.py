@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import logging
 import re
 from typing import Literal
@@ -330,6 +331,86 @@ async def _translate_single_batch_raw(
         for idx, text in parsed.items()
         if translator.postprocess(text, target_lang).strip()
     }
+
+
+MIN_NAME_OCCURRENCES = 3
+PROOFREAD_CHUNK_LINES = 200
+_LATIN_RE = re.compile(r"[A-Za-z\u00c0-\u024f]")
+
+
+def _whole_word(term: str) -> str:
+    return rf"(?<!\w){re.escape(term)}(?!\w)"
+
+
+def _is_safe_correction(line: str, full_text: str, heard: str, correct: str) -> bool:
+    """只接受「該行確實有的詞」換成「全片多次出現的專有名詞」，避免模型任意改寫原文。"""
+    if not heard or not correct or heard == correct:
+        return False
+    if _LATIN_RE.search(correct) and not correct[0].isupper():
+        return False
+    if not re.search(_whole_word(heard), line, re.IGNORECASE):
+        return False
+    return len(re.findall(_whole_word(correct), full_text)) >= MIN_NAME_OCCURRENCES
+
+
+async def proofread_names(
+    translator: TranslatorBackend,
+    entries: list[SubtitleEntry],
+    *,
+    source_lang: str,
+    target_lang: str,
+) -> list[SubtitleEntry]:
+    """對照整份逐字稿，修正語音辨識聽錯的專有名詞；任何失敗都保留原文。"""
+    if not supports_batch_translation(translator):
+        return entries
+
+    texts = [" ".join(e.text.splitlines()).strip() for e in entries]
+    full_text = "\n".join(texts)
+    result = list(entries)
+    applied = 0
+    system_prompt = (
+        f"You proofread a {_lang_label(source_lang)} transcript produced by speech recognition. "
+        "Report only proper nouns (names of people or places) that were clearly misheard, "
+        "judging by the names used elsewhere in the transcript. Never rephrase anything else."
+    )
+    for chunk_start in range(0, len(texts), PROOFREAD_CHUNK_LINES):
+        chunk = texts[chunk_start : chunk_start + PROOFREAD_CHUNK_LINES]
+        lines = "\n".join(f"{i}\t{text}" for i, text in enumerate(chunk))
+        user_prompt = (
+            "Output one line per correction: `<index><TAB><heard word><TAB><correct name>`.\n"
+            "Output nothing if there is nothing to correct.\n\n"
+            f"{lines}"
+        )
+        try:
+            raw = await translator.generate_text(
+                system_prompt,
+                user_prompt,
+                max_tokens=1024,
+                temperature=0.1,
+                target_lang=target_lang,
+            )
+        except Exception:
+            logger.warning("人名校正失敗（第 %d 句起），保留原文", chunk_start + 1, exc_info=True)
+            continue
+
+        for row in _strip_code_fences(raw).splitlines():
+            parts = [part.strip() for part in row.split("\t")]
+            if len(parts) != 3 or not parts[0].isdigit() or int(parts[0]) >= len(chunk):
+                continue
+            index = chunk_start + int(parts[0])
+            heard, correct = parts[1], parts[2]
+            line = result[index].text
+            if not _is_safe_correction(line, full_text, heard, correct):
+                continue
+            fixed = re.sub(
+                _whole_word(heard), lambda _: correct, line, flags=re.IGNORECASE
+            )
+            result[index] = replace(result[index], text=fixed)
+            applied += 1
+            logger.info("人名校正（第 %d 句）：%s → %s", index + 1, heard, correct)
+
+    logger.info("人名校正完成，共修正 %d 處", applied)
+    return result
 
 
 def _match_end_punctuation(source: str, result: str, target_lang: str) -> str:

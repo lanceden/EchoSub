@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 import asyncio
 
+import pytest
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -13,6 +15,7 @@ from services.batch_translator import (
     align_batch_end,
     extract_auto_glossary,
     parse_tsv_translations,
+    proofread_names,
     supports_batch_translation,
     translate_batch,
 )
@@ -290,3 +293,47 @@ def test_batch_prompt_marks_continuation_lines():
     )
     user_prompt = translator.generate_calls[0][1]
     assert "Lines 0 continue on the next line" in user_prompt
+
+
+def _proofread(translator, texts):
+    out = asyncio.run(
+        proofread_names(
+            translator, _make_entries(texts), source_lang="en", target_lang="zh-TW"
+        )
+    )
+    return [e.text for e in out]
+
+
+_NAMES = ["Glazer!", "Hey, Glazer.", "Glazer is here.", "Laser's dead.", "the the the end"]
+
+
+def test_proofread_replaces_only_the_misheard_word():
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = ["3\tLaser\tGlazer"]
+    assert _proofread(t, _NAMES) == _NAMES[:3] + ["Glazer's dead.", "the the the end"]
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        "3\tBlazer\tGlazer",        # 原詞不在該行
+        "3\tLaser\tCropsy",         # 正確詞出現不到 3 次
+        "3\tdead\tthe",             # 正確詞不是大寫開頭
+        "3\tLas\tGlazer",           # 不是完整的詞
+        "99\tLaser\tGlazer",        # 行號越界
+        "Laser should be Glazer",   # 格式錯誤
+        "",
+    ],
+)
+def test_proofread_rejects_unsafe_corrections(response):
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = [response]
+    assert _proofread(t, _NAMES) == _NAMES
+
+
+def test_proofread_keeps_text_when_model_fails():
+    class Failing(FakeBatchTranslator):
+        async def generate_text(self, *args, **kwargs):
+            raise RuntimeError("boom")
+
+    assert _proofread(Failing(Settings()), _NAMES) == _NAMES

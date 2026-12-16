@@ -6,7 +6,7 @@ import logging
 import re
 from typing import Literal
 
-from services.srt import SubtitleEntry
+from services.srt import SubtitleEntry, timestamp_to_seconds
 from services.translator import (
     TranslatorBackend,
     _is_hymt_model,
@@ -213,6 +213,36 @@ async def extract_auto_glossary(
         return list(existing_glossary or [])
 
 
+_SENTENCE_END_CHARS = (".", "!", "?", "…", "。", "！", "？")
+_CONTINUATION_GAP_SECONDS = 1.0
+
+
+def is_continuation(entry: SubtitleEntry, next_entry: SubtitleEntry) -> bool:
+    """下一條是否接續同一句話：本條沒有句尾標點，且兩條幾乎相連。"""
+    if entry.text.rstrip().endswith(_SENTENCE_END_CHARS):
+        return False
+    gap = timestamp_to_seconds(next_entry.start) - timestamp_to_seconds(entry.end)
+    return gap < _CONTINUATION_GAP_SECONDS
+
+
+def align_batch_end(
+    entries: list[SubtitleEntry], batch_start: int, step: int, *, max_shift: int = 5
+) -> int:
+    """把批次邊界移到最近的句子結尾（先往後、再往前找），避免同一句被分到兩批。"""
+    total = len(entries)
+    target = min(total, batch_start + step)
+    if target >= total:
+        return total
+    candidates = [
+        *range(target, min(total, target + max_shift) + 1),
+        *range(target - 1, max(batch_start, target - max_shift - 1), -1),
+    ]
+    for end in candidates:
+        if end == total or not is_continuation(entries[end - 1], entries[end]):
+            return end
+    return target
+
+
 def _build_batch_prompts(
     batch_texts: list[str],
     *,
@@ -220,6 +250,7 @@ def _build_batch_prompts(
     target_lang: str,
     prev_context: list[str] | None = None,
     glossary: list[dict[str, str]] | None = None,
+    continuations: set[int] | None = None,
 ) -> tuple[str, str]:
     src_label = _lang_label(source_lang)
     tgt_label = _lang_label(target_lang)
@@ -241,6 +272,13 @@ def _build_batch_prompts(
     if prev_context:
         ctx_lines = "\n".join(prev_context[-_PREV_CONTEXT_LINES:])
         blocks.append(f"Previous dialogue (context only, do NOT translate):\n{ctx_lines}")
+
+    if continuations:
+        indices = ", ".join(str(i) for i in sorted(continuations))
+        blocks.append(
+            f"Lines {indices} continue on the next line; translate them so the pieces "
+            "read as one sentence, without repeating words."
+        )
 
     tsv_input = "\n".join(
         f"{idx}\t{' '.join(text.splitlines()).strip()}"
@@ -267,6 +305,7 @@ async def _translate_single_batch_raw(
     target_lang: str,
     prev_context: list[str] | None = None,
     glossary: list[dict[str, str]] | None = None,
+    continuations: set[int] | None = None,
 ) -> dict[int, str]:
     system_prompt, user_prompt = _build_batch_prompts(
         batch_texts,
@@ -274,6 +313,7 @@ async def _translate_single_batch_raw(
         target_lang=target_lang,
         prev_context=prev_context,
         glossary=glossary,
+        continuations=continuations,
     )
     # 估算足夠的輸出 token 上限（每句約 64–96 tokens，上限 8192）
     max_tokens = min(8192, max(1024, len(batch_texts) * 96))
@@ -393,6 +433,12 @@ async def translate_batch(
         for i in range(max(0, batch_start - _PREV_CONTEXT_LINES), batch_start)
     ]
 
+    continuations = {
+        i
+        for i in range(count - 1)
+        if is_continuation(slice_entries[i], slice_entries[i + 1])
+    }
+
     results: dict[int, str] = {}
     try:
         results = await _translate_single_batch_raw(
@@ -402,6 +448,7 @@ async def translate_batch(
             target_lang=target_lang,
             prev_context=prev_context,
             glossary=glossary,
+            continuations=continuations,
         )
     except Exception:
         logger.warning(

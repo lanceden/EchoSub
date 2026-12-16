@@ -10,6 +10,7 @@ from config import Settings
 from routes.settings import router as settings_router
 from routes.translate import _run_translation_into_job
 from services.batch_translator import (
+    align_batch_end,
     extract_auto_glossary,
     parse_tsv_translations,
     supports_batch_translation,
@@ -259,3 +260,33 @@ def test_segments_to_entries_merges_orphan_lead_fragment():
     assert entries[1].text == "Okay."
     assert entries[2].text == "Let's go."
 
+
+
+def test_align_batch_end_moves_to_sentence_boundary():
+    entries = _make_entries(["a.", "b", "c", "d.", "e.", "f."])
+    assert align_batch_end(entries, 0, 2) == 4
+
+
+def test_align_batch_end_falls_back_to_earlier_boundary():
+    entries = _make_entries(["a."] * 3 + ["x"] * 10)
+    assert align_batch_end(entries, 0, 5) == 3
+
+
+def test_align_batch_end_terminates_without_punctuation():
+    entries = _make_entries(["x"] * 30)
+    assert align_batch_end(entries, 0, 10) == 10
+    assert align_batch_end(entries, 25, 10) == 30
+
+
+def test_batch_prompt_marks_continuation_lines():
+    translator = FakeBatchTranslator(Settings())
+    translator.batch_responses = ["0\t甲\n1\t乙\n2\t丙"]
+    entries = _make_entries(["You know,", "I saw him.", "Run."])
+    asyncio.run(
+        translate_batch(
+            translator, entries, batch_start=0, batch_end=3,
+            source_lang="en", target_lang="zh-TW",
+        )
+    )
+    user_prompt = translator.generate_calls[0][1]
+    assert "Lines 0 continue on the next line" in user_prompt

@@ -21,6 +21,7 @@ from services.srt import (
 )
 from services.batch_translator import (
     QualityMode,
+    align_batch_end,
     clamp_batch_size,
     extract_auto_glossary,
     retranslate_in_window,
@@ -220,8 +221,9 @@ async def _run_translation_into_job(
             )
 
         step = clamp_batch_size(batch_size)
-        for batch_start in range(start_index, total, step):
-            batch_end = min(total, batch_start + step)
+        batch_start = start_index
+        while batch_start < total:
+            batch_end = align_batch_end(entries, batch_start, step)
             await job.set_status(
                 f"高品質批次翻譯中（第 {batch_start + 1}–{batch_end} / {total} 句）...",
                 stage="translating",
@@ -270,6 +272,7 @@ async def _run_translation_into_job(
                         "en": entry.text,
                     }
                 )
+            batch_start = batch_end
         return
 
     await job.set_status(

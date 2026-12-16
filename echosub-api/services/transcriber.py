@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator
 import logging
 from pathlib import Path
 import re
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -53,6 +54,16 @@ def _decode_audio_16k(audio_path: Path, sample_rate: int = 16000) -> np.ndarray:
 _WHITESPACE_RE = re.compile(r"\s+")
 _SENTENCE_END_CHARS = (".", "!", "?", "…", "。", "！", "？")
 
+_COMMA_CHARS = (",", "，", "、")
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+
+# 單條字幕上限（中日韓文只套秒數與字元數）
+MAX_CUE_SECONDS = 6.0
+MAX_CUE_CHARS = 56
+MAX_CUE_CHARS_CJK = 28
+MAX_CUE_WORDS = 14
+PAUSE_SPLIT_SECONDS = 0.3
+
 # (已辨識到的秒數, 音訊總秒數)
 ProgressCallback = Callable[[float, float], None]
 
@@ -77,6 +88,80 @@ def _is_orphan_lead_fragment(prev_text: str, next_text: str) -> bool:
     if len(prev_text.split()) > 2:
         return False
     return _starts_with_lowercase_letter(next_text)
+
+
+def _is_cjk(text: str) -> bool:
+    return _CJK_RE.search(text) is not None
+
+
+def _fits_limits(text: str, duration: float, word_count: int) -> bool:
+    if duration > MAX_CUE_SECONDS + 1e-6:
+        return False
+    if _is_cjk(text):
+        return len(text) <= MAX_CUE_CHARS_CJK
+    return len(text) <= MAX_CUE_CHARS and word_count <= MAX_CUE_WORDS
+
+
+def _split_words(words: list[Any]) -> list[list[Any]]:
+    """把超過上限的詞清單切開，依序優先在句尾標點、最長停頓、逗號處，最後才硬切。"""
+    parts: list[list[Any]] = []
+    rest = words
+    while rest:
+        start = float(rest[0].start)
+        candidates = [
+            k
+            for k in range(1, len(rest) + 1)
+            if _fits_limits(_group_text(rest[:k]), float(rest[k - 1].end) - start, k)
+        ]
+        if len(rest) in candidates:
+            parts.append(rest)
+            break
+        size = _choose_split(rest, candidates)
+        parts.append(rest[:size])
+        rest = rest[size:]
+    return parts
+
+
+def _choose_split(words: list[Any], candidates: list[int]) -> int:
+    """回傳前段的詞數；candidates 是前段仍在上限內的詞數。"""
+    if not candidates:
+        return 1
+
+    def last_word_ends_with(k: int, chars: tuple[str, ...]) -> bool:
+        return str(words[k - 1].word).strip().endswith(chars)
+
+    def pause_after(k: int) -> float:
+        return float(words[k].start) - float(words[k - 1].end)
+
+    sentence_ends = [k for k in candidates if last_word_ends_with(k, _SENTENCE_END_CHARS)]
+    if sentence_ends:
+        return sentence_ends[-1]
+    pauses = [k for k in candidates if pause_after(k) >= PAUSE_SPLIT_SECONDS - 1e-6]
+    if pauses:
+        return max(pauses, key=pause_after)
+    commas = [k for k in candidates if last_word_ends_with(k, _COMMA_CHARS)]
+    if commas:
+        return commas[-1]
+    return candidates[-1]
+
+
+def _merge_orphan_groups(groups: list[list[Any]]) -> list[list[Any]]:
+    """將 Whisper 錯標在長靜音前的孤詞併回後續主句（保留詞級資訊供後續斷句）。"""
+    merged: list[list[Any]] = []
+    for i, group in enumerate(groups):
+        if i + 1 < len(groups) and _is_orphan_lead_fragment(
+            _group_text(group), _group_text(groups[i + 1])
+        ):
+            next_start = float(groups[i + 1][0].start)
+            floor = float(merged[-1][-1].end) if merged else 0.0
+            # 改採主句真實起點（略往前預留 0.15s 給併入的前導詞），丟棄飄移的舊時間戳
+            start = max(floor, next_start - 0.15)
+            end = max(start, next_start)
+            moved = [SimpleNamespace(word=w.word, start=start, end=end) for w in group]
+            groups[i + 1] = moved + groups[i + 1]
+            continue
+        merged.append(group)
+    return merged
 
 
 def _report_segment_progress(
@@ -121,45 +206,23 @@ def _segments_to_entries(
                 else:
                     groups[-1].append(w)
 
-            # 整理各組文字與起訖時間，並將 Whisper 錯標在長靜音前的孤詞併回後續主句
-            normalized: list[tuple[float, float, str]] = []
-            for group in groups:
-                text = _group_text(group)
-                if not text:
-                    continue
-                start = max(0.0, float(group[0].start))
-                end = max(float(group[-1].end), start + 0.1)
-                normalized.append((start, end, text))
-
-            merged: list[tuple[float, float, str]] = []
-            i = 0
-            while i < len(normalized):
-                cur_start, cur_end, cur_text = normalized[i]
-                if i + 1 < len(normalized):
-                    next_start, next_end, next_text = normalized[i + 1]
-                    if _is_orphan_lead_fragment(cur_text, next_text):
-                        prev_end_floor = merged[-1][1] if merged else 0.0
-                        # 改採主句真實起點（略往前預留 0.15s 給併入的前導詞），丟棄飄移的舊時間戳
-                        adjusted_start = max(prev_end_floor, next_start - 0.15)
-                        normalized[i + 1] = (
-                            adjusted_start,
-                            max(next_end, adjusted_start + 0.1),
-                            f"{cur_text} {next_text}",
-                        )
-                        i += 1
+            for group in _merge_orphan_groups(groups):
+                for part in _split_words(group):
+                    text = _group_text(part)
+                    if not text:
                         continue
-                merged.append((cur_start, cur_end, cur_text))
-                i += 1
-
-            for start, end, text in merged:
-                entries.append(
-                    SubtitleEntry(
-                        index=len(entries) + 1,
-                        start=seconds_to_timestamp(start),
-                        end=seconds_to_timestamp(end),
-                        text=text,
+                    start = max(0.0, float(part[0].start))
+                    end = max(float(part[-1].end), start + 0.1)
+                    if len(part) == 1:
+                        end = min(end, start + MAX_CUE_SECONDS)
+                    entries.append(
+                        SubtitleEntry(
+                            index=len(entries) + 1,
+                            start=seconds_to_timestamp(start),
+                            end=seconds_to_timestamp(end),
+                            text=text,
+                        )
                     )
-                )
             continue
 
         text = str(getattr(seg, "text", "") or "").strip()

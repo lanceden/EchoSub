@@ -393,3 +393,28 @@ def test_media_path_job_marks_whisper_text_for_proofreading(tmp_path: Path):
 
     job = asyncio.run(run())
     assert job.cues[3]["en"] == "Glazer's dead."
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        "0\tGlazer\tAlfred",   # 兩個都是真名，拼法不相近
+        "6\tAlfred's\tAlfred",  # 只是去掉所有格
+        "7\tH\tFish",
+    ],
+)
+def test_proofread_rejects_swapping_unrelated_names(response):
+    texts = ["Glazer!", "Glazer is here.", "Glazer?", "Alfred!", "Alfred?", "Fish, Alfred, Fish!",
+             "Alfred's here.", "H Fish"]
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = [response]
+    assert _proofread(t, texts) == texts
+
+
+def test_proofread_prompt_lists_frequent_names_only():
+    texts = ["Glazer!", "Hey, Glazer.", "Glazer is here.", "No, Glazer.", "you little hey glazer",
+             "The end.", "The door.", "The dog.", "see the sea, the sun, the sky"]
+    t = FakeBatchTranslator(Settings())
+    _proofread(t, texts)
+    system_prompt = t.generate_calls[0][0]
+    assert "Frequent names in this transcript: Glazer." in system_prompt

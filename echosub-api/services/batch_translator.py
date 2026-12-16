@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
+from difflib import SequenceMatcher
 import logging
 import re
 from typing import Literal
@@ -334,6 +336,7 @@ async def _translate_single_batch_raw(
 
 
 MIN_NAME_OCCURRENCES = 3
+MIN_NAME_SIMILARITY = 0.6
 PROOFREAD_CHUNK_LINES = 200
 _LATIN_RE = re.compile(r"[A-Za-z\u00c0-\u024f]")
 
@@ -348,9 +351,26 @@ def _is_safe_correction(line: str, full_text: str, heard: str, correct: str) -> 
         return False
     if _LATIN_RE.search(correct) and not correct[0].isupper():
         return False
+    # 聽錯的詞與正確的詞發音、拼法會相近；差很多代表模型在換角色，不是訂正
+    heard_key, correct_key = heard.casefold(), correct.casefold()
+    if heard_key.removesuffix("'s") == correct_key:
+        return False
+    if SequenceMatcher(None, heard_key, correct_key).ratio() < MIN_NAME_SIMILARITY:
+        return False
     if not re.search(_whole_word(heard), line, re.IGNORECASE):
         return False
     return len(re.findall(_whole_word(correct), full_text)) >= MIN_NAME_OCCURRENCES
+
+
+def _frequent_names(full_text: str, *, limit: int = 40) -> list[str]:
+    """全文中多次出現、且幾乎都以大寫開頭的詞，視為片中人名或地名。"""
+    capitalized = Counter(re.findall(r"\b[A-Z][a-z]+\b", full_text))
+    lowercase = Counter(re.findall(r"\b[a-z]+\b", full_text))
+    return [
+        word
+        for word, count in capitalized.most_common()
+        if count >= MIN_NAME_OCCURRENCES and count > lowercase[word.lower()] * 3
+    ][:limit]
 
 
 async def proofread_names(
@@ -373,6 +393,12 @@ async def proofread_names(
         "Report only proper nouns (names of people or places) that were clearly misheard, "
         "judging by the names used elsewhere in the transcript. Never rephrase anything else."
     )
+    names = _frequent_names(full_text)
+    if names:
+        system_prompt += (
+            f" Frequent names in this transcript: {', '.join(names)}. Speech recognition often "
+            "turns one of these names into a similar sounding ordinary word. Report every such line."
+        )
     for chunk_start in range(0, len(texts), PROOFREAD_CHUNK_LINES):
         chunk = texts[chunk_start : chunk_start + PROOFREAD_CHUNK_LINES]
         lines = "\n".join(f"{i}\t{text}" for i, text in enumerate(chunk))

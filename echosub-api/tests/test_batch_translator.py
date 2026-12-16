@@ -3,15 +3,19 @@ from __future__ import annotations
 from pathlib import Path
 import asyncio
 
+import pytest
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from config import Settings
 from routes.settings import router as settings_router
-from routes.translate import _run_translation_into_job
+from routes.translate import _run_translation_into_job, launch_media_path_job
 from services.batch_translator import (
+    align_batch_end,
     extract_auto_glossary,
     parse_tsv_translations,
+    proofread_names,
     supports_batch_translation,
     translate_batch,
 )
@@ -259,3 +263,187 @@ def test_segments_to_entries_merges_orphan_lead_fragment():
     assert entries[1].text == "Okay."
     assert entries[2].text == "Let's go."
 
+
+
+def test_align_batch_end_moves_to_sentence_boundary():
+    entries = _make_entries(["a.", "b", "c", "d.", "e.", "f."])
+    assert align_batch_end(entries, 0, 2) == 4
+
+
+def test_align_batch_end_falls_back_to_earlier_boundary():
+    entries = _make_entries(["a."] * 3 + ["x"] * 10)
+    assert align_batch_end(entries, 0, 5) == 3
+
+
+def test_align_batch_end_terminates_without_punctuation():
+    entries = _make_entries(["x"] * 30)
+    assert align_batch_end(entries, 0, 10) == 10
+    assert align_batch_end(entries, 25, 10) == 30
+
+
+def test_batch_prompt_marks_continuation_lines():
+    translator = FakeBatchTranslator(Settings())
+    translator.batch_responses = ["0\t甲\n1\t乙\n2\t丙"]
+    entries = _make_entries(["You know,", "I saw him.", "Run."])
+    asyncio.run(
+        translate_batch(
+            translator, entries, batch_start=0, batch_end=3,
+            source_lang="en", target_lang="zh-TW",
+        )
+    )
+    user_prompt = translator.generate_calls[0][1]
+    assert "Lines 0 continue on the next line" in user_prompt
+
+
+def _proofread(translator, texts):
+    out = asyncio.run(
+        proofread_names(
+            translator, _make_entries(texts), source_lang="en", target_lang="zh-TW"
+        )
+    )
+    return [e.text for e in out]
+
+
+_NAMES = ["Glazer!", "Hey, Glazer.", "Glazer is here.", "Laser's dead.", "the the the end"]
+
+
+def test_proofread_replaces_only_the_misheard_word():
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = ["3\tLaser\tGlazer"]
+    assert _proofread(t, _NAMES) == _NAMES[:3] + ["Glazer's dead.", "the the the end"]
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        "3\tBlazer\tGlazer",        # 原詞不在該行
+        "3\tLaser\tCropsy",         # 正確詞出現不到 3 次
+        "3\tdead\tthe",             # 正確詞不是大寫開頭
+        "3\tLas\tGlazer",           # 不是完整的詞
+        "99\tLaser\tGlazer",        # 行號越界
+        "Laser should be Glazer",   # 格式錯誤
+        "",
+    ],
+)
+def test_proofread_rejects_unsafe_corrections(response):
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = [response]
+    assert _proofread(t, _NAMES) == _NAMES
+
+
+def test_proofread_keeps_text_when_model_fails():
+    class Failing(FakeBatchTranslator):
+        async def generate_text(self, *args, **kwargs):
+            raise RuntimeError("boom")
+
+    assert _proofread(Failing(Settings()), _NAMES) == _NAMES
+
+
+@pytest.mark.parametrize(
+    "asr_source, start_index, expected",
+    [(True, 0, "Glazer's dead."), (False, 0, "Laser's dead."), (True, 1, "Laser's dead.")],
+)
+def test_job_proofreads_only_fresh_asr_text(tmp_path: Path, asr_source, start_index, expected):
+    jobs = JobManager(db_path=tmp_path / "t.db", cache_dir=tmp_path / "cache")
+    translator = FakeBatchTranslator(Settings())
+    proofreads = asr_source and start_index == 0
+    lines = 5 - start_index
+    translator.batch_responses = (["3\tLaser\tGlazer"] if proofreads else []) + [
+        "\n".join(f"{i}\t譯{i}" for i in range(lines))
+    ]
+    job = TranslationJob(job_id="p-1", kind="media", source_label="a.mp4")
+    asyncio.run(
+        _run_translation_into_job(
+            job, _make_entries(_NAMES), translator, jobs=jobs,
+            source_lang="en", target_lang="zh-TW", context_window=1,
+            start_index=start_index, quality_mode="high",
+            auto_glossary=False, asr_source=asr_source,
+        )
+    )
+    assert job.source_entries[3]["text"] == expected
+    assert next(c for c in job.cues if c["index"] == 4)["en"] == expected
+    stored, _ = jobs._db.load_job_content("p-1")
+    assert stored[3]["text"] == expected
+
+
+def test_media_path_job_marks_whisper_text_for_proofreading(tmp_path: Path):
+    class FakeTranscriber:
+        async def transcribe(self, path, *, language=None, on_progress=None):
+            return "en", _make_entries(_NAMES)
+
+    settings = Settings(high_quality_auto_glossary=False, local_translation_quality="high")
+    jobs = JobManager(db_path=tmp_path / "t.db", cache_dir=tmp_path / "cache")
+    translator = FakeBatchTranslator(settings)
+    translator.batch_responses = [
+        "3\tLaser\tGlazer",
+        "\n".join(f"{i}\t譯{i}" for i in range(5)),
+    ]
+
+    async def run():
+        job = launch_media_path_job(
+            jobs=jobs,
+            translator=translator,
+            transcriber=FakeTranscriber(),
+            settings=settings,
+            media_path=tmp_path / "a.mp4",
+        )
+        async for _ in jobs.stream_events(job):
+            pass
+        return job
+
+    job = asyncio.run(run())
+    assert job.cues[3]["en"] == "Glazer's dead."
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        "0\tGlazer\tAlfred",   # 兩個都是真名，拼法不相近
+        "6\tAlfred's\tAlfred",  # 只是去掉所有格
+        "7\tH\tFish",
+    ],
+)
+def test_proofread_rejects_swapping_unrelated_names(response):
+    texts = ["Glazer!", "Glazer is here.", "Glazer?", "Alfred!", "Alfred?", "Fish, Alfred, Fish!",
+             "Alfred's here.", "H Fish"]
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = [response]
+    assert _proofread(t, texts) == texts
+
+
+def test_proofread_prompt_lists_frequent_names_only():
+    texts = ["Glazer!", "Hey, Glazer.", "Glazer is here.", "No, Glazer.", "you little hey glazer",
+             "The end.", "The door.", "The dog.", "see the sea, the sun, the sky"]
+    t = FakeBatchTranslator(Settings())
+    _proofread(t, texts)
+    system_prompt = t.generate_calls[0][0]
+    assert "Frequent names in this transcript: Glazer." in system_prompt
+
+
+@pytest.mark.parametrize("index", ["²", "①"])
+def test_proofread_survives_non_decimal_line_numbers(index):
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = [f"{index}\tLaser\tGlazer"]
+    assert _proofread(t, _NAMES) == _NAMES
+
+
+def test_proofread_does_not_treat_sentence_openers_as_names():
+    texts = ["Well, no.", "Well then.", "Well?", "Well!", "I will go now."]
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = ["4\twill\tWell"]
+    assert _proofread(t, texts) == texts
+    assert "Frequent names" not in t.generate_calls[0][0]
+
+
+@pytest.mark.parametrize("response", ["3\tLaser's\tGlazer", "3\tLaser's\tGlazer's", "3\tLaser\tGlazer"])
+def test_proofread_keeps_possessive_suffix(response):
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = [response]
+    assert _proofread(t, _NAMES)[3] == "Glazer's dead."
+
+
+def test_proofread_does_not_swallow_part_of_a_compound_word():
+    texts = ["Glazer!", "Hey, Cropsey.", "Oh, Cropsey.", "See Cropsey.", "A Cropsymaniac."]
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = ["4\tCropsymaniac\tCropsey"]
+    assert _proofread(t, texts) == texts

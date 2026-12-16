@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import replace
+from difflib import SequenceMatcher
 import logging
 import re
 from typing import Literal
 
-from services.srt import SubtitleEntry
+from services.srt import SubtitleEntry, timestamp_to_seconds
 from services.translator import (
     TranslatorBackend,
     _is_hymt_model,
@@ -213,6 +216,36 @@ async def extract_auto_glossary(
         return list(existing_glossary or [])
 
 
+_SENTENCE_END_CHARS = (".", "!", "?", "…", "。", "！", "？")
+_CONTINUATION_GAP_SECONDS = 1.0
+
+
+def is_continuation(entry: SubtitleEntry, next_entry: SubtitleEntry) -> bool:
+    """下一條是否接續同一句話：本條沒有句尾標點，且兩條幾乎相連。"""
+    if entry.text.rstrip().endswith(_SENTENCE_END_CHARS):
+        return False
+    gap = timestamp_to_seconds(next_entry.start) - timestamp_to_seconds(entry.end)
+    return gap < _CONTINUATION_GAP_SECONDS
+
+
+def align_batch_end(
+    entries: list[SubtitleEntry], batch_start: int, step: int, *, max_shift: int = 5
+) -> int:
+    """把批次邊界移到最近的句子結尾（先往後、再往前找），避免同一句被分到兩批。"""
+    total = len(entries)
+    target = min(total, batch_start + step)
+    if target >= total:
+        return total
+    candidates = [
+        *range(target, min(total, target + max_shift) + 1),
+        *range(target - 1, max(batch_start, target - max_shift - 1), -1),
+    ]
+    for end in candidates:
+        if end == total or not is_continuation(entries[end - 1], entries[end]):
+            return end
+    return target
+
+
 def _build_batch_prompts(
     batch_texts: list[str],
     *,
@@ -220,6 +253,7 @@ def _build_batch_prompts(
     target_lang: str,
     prev_context: list[str] | None = None,
     glossary: list[dict[str, str]] | None = None,
+    continuations: set[int] | None = None,
 ) -> tuple[str, str]:
     src_label = _lang_label(source_lang)
     tgt_label = _lang_label(target_lang)
@@ -241,6 +275,13 @@ def _build_batch_prompts(
     if prev_context:
         ctx_lines = "\n".join(prev_context[-_PREV_CONTEXT_LINES:])
         blocks.append(f"Previous dialogue (context only, do NOT translate):\n{ctx_lines}")
+
+    if continuations:
+        indices = ", ".join(str(i) for i in sorted(continuations))
+        blocks.append(
+            f"Lines {indices} continue on the next line; translate them so the pieces "
+            "read as one sentence, without repeating words."
+        )
 
     tsv_input = "\n".join(
         f"{idx}\t{' '.join(text.splitlines()).strip()}"
@@ -267,6 +308,7 @@ async def _translate_single_batch_raw(
     target_lang: str,
     prev_context: list[str] | None = None,
     glossary: list[dict[str, str]] | None = None,
+    continuations: set[int] | None = None,
 ) -> dict[int, str]:
     system_prompt, user_prompt = _build_batch_prompts(
         batch_texts,
@@ -274,6 +316,7 @@ async def _translate_single_batch_raw(
         target_lang=target_lang,
         prev_context=prev_context,
         glossary=glossary,
+        continuations=continuations,
     )
     # 估算足夠的輸出 token 上限（每句約 64–96 tokens，上限 8192）
     max_tokens = min(8192, max(1024, len(batch_texts) * 96))
@@ -290,6 +333,130 @@ async def _translate_single_batch_raw(
         for idx, text in parsed.items()
         if translator.postprocess(text, target_lang).strip()
     }
+
+
+MIN_NAME_OCCURRENCES = 3
+MIN_NAME_SIMILARITY = 0.6
+MAX_NAME_LENGTH_DIFF = 2
+PROOFREAD_CHUNK_LINES = 200
+_POSSESSIVE_RE = re.compile(r"['’]s$", re.IGNORECASE)
+_LATIN_RE = re.compile(r"[A-Za-z\u00c0-\u024f]")
+
+
+def _whole_word(term: str) -> str:
+    return rf"(?<!\w){re.escape(term)}(?!\w)"
+
+
+def _is_mid_sentence(full_text: str, position: int) -> bool:
+    before = full_text[:position].rsplit("\n", 1)[-1].rstrip()
+    return bool(before) and not before.endswith(_SENTENCE_END_CHARS)
+
+
+def _is_established_name(term: str, full_text: str) -> bool:
+    """出現夠多次，且至少一次在句中以此寫法出現（排除只因位在句首而大寫的詞）。"""
+    matches = list(re.finditer(_whole_word(term), full_text))
+    return len(matches) >= MIN_NAME_OCCURRENCES and any(
+        _is_mid_sentence(full_text, m.start()) for m in matches
+    )
+
+
+def _is_safe_correction(line: str, full_text: str, heard: str, correct: str) -> bool:
+    """只接受「該行確實有的詞」換成「全片多次出現的專有名詞」，避免模型任意改寫原文。"""
+    if not heard or not correct or heard == correct:
+        return False
+    if _LATIN_RE.search(correct) and not correct[0].isupper():
+        return False
+    # 聽錯的詞與正確的詞發音、拼法會相近；差很多代表模型在換角色，不是訂正
+    heard_key, correct_key = heard.casefold(), correct.casefold()
+    if heard_key == correct_key:
+        return False
+    # 長度差太多代表會吃掉原文（例如把 Cropsymaniac 換成 Cropsey）
+    if abs(len(heard_key) - len(correct_key)) > MAX_NAME_LENGTH_DIFF:
+        return False
+    if SequenceMatcher(None, heard_key, correct_key).ratio() < MIN_NAME_SIMILARITY:
+        return False
+    if not re.search(_whole_word(heard), line, re.IGNORECASE):
+        return False
+    return _is_established_name(correct, full_text)
+
+
+def _frequent_names(full_text: str, *, limit: int = 40) -> list[str]:
+    """全文中多次出現、且幾乎都以大寫開頭的詞，視為片中人名或地名。"""
+    capitalized = Counter(re.findall(r"\b[A-Z][a-z]+\b", full_text))
+    lowercase = Counter(re.findall(r"\b[a-z]+\b", full_text))
+    return [
+        word
+        for word, count in capitalized.most_common()
+        if count > lowercase[word.lower()] * 3 and _is_established_name(word, full_text)
+    ][:limit]
+
+
+async def proofread_names(
+    translator: TranslatorBackend,
+    entries: list[SubtitleEntry],
+    *,
+    source_lang: str,
+    target_lang: str,
+) -> list[SubtitleEntry]:
+    """對照整份逐字稿，修正語音辨識聽錯的專有名詞；任何失敗都保留原文。"""
+    if not supports_batch_translation(translator):
+        return entries
+
+    texts = [" ".join(e.text.splitlines()).strip() for e in entries]
+    full_text = "\n".join(texts)
+    result = list(entries)
+    applied = 0
+    system_prompt = (
+        f"You proofread a {_lang_label(source_lang)} transcript produced by speech recognition. "
+        "Report only proper nouns (names of people or places) that were clearly misheard, "
+        "judging by the names used elsewhere in the transcript. Never rephrase anything else."
+    )
+    names = _frequent_names(full_text)
+    if names:
+        system_prompt += (
+            f" Frequent names in this transcript: {', '.join(names)}. Speech recognition often "
+            "turns one of these names into a similar sounding ordinary word. Report every such line."
+        )
+    for chunk_start in range(0, len(texts), PROOFREAD_CHUNK_LINES):
+        chunk = texts[chunk_start : chunk_start + PROOFREAD_CHUNK_LINES]
+        lines = "\n".join(f"{i}\t{text}" for i, text in enumerate(chunk))
+        user_prompt = (
+            "Output one line per correction: `<index><TAB><heard word><TAB><correct name>`.\n"
+            "Output nothing if there is nothing to correct.\n\n"
+            f"{lines}"
+        )
+        try:
+            raw = await translator.generate_text(
+                system_prompt,
+                user_prompt,
+                max_tokens=1024,
+                temperature=0.1,
+                target_lang=target_lang,
+            )
+        except Exception:
+            logger.warning("人名校正失敗（第 %d 句起），保留原文", chunk_start + 1, exc_info=True)
+            continue
+
+        for row in _strip_code_fences(raw).splitlines():
+            parts = [part.strip() for part in row.split("\t")]
+            if len(parts) != 3 or not parts[0].isdecimal() or int(parts[0]) >= len(chunk):
+                continue
+            index = chunk_start + int(parts[0])
+            # 所有格只比對與替換詞幹，保留原本的 's
+            heard = _POSSESSIVE_RE.sub("", parts[1])
+            correct = _POSSESSIVE_RE.sub("", parts[2])
+            line = result[index].text
+            if not _is_safe_correction(line, full_text, heard, correct):
+                continue
+            fixed = re.sub(
+                _whole_word(heard), lambda _: correct, line, flags=re.IGNORECASE
+            )
+            result[index] = replace(result[index], text=fixed)
+            applied += 1
+            logger.info("人名校正（第 %d 句）：%s → %s", index + 1, heard, correct)
+
+    logger.info("人名校正完成，共修正 %d 處", applied)
+    return result
 
 
 def _match_end_punctuation(source: str, result: str, target_lang: str) -> str:
@@ -393,6 +560,12 @@ async def translate_batch(
         for i in range(max(0, batch_start - _PREV_CONTEXT_LINES), batch_start)
     ]
 
+    continuations = {
+        i
+        for i in range(count - 1)
+        if is_continuation(slice_entries[i], slice_entries[i + 1])
+    }
+
     results: dict[int, str] = {}
     try:
         results = await _translate_single_batch_raw(
@@ -402,6 +575,7 @@ async def translate_batch(
             target_lang=target_lang,
             prev_context=prev_context,
             glossary=glossary,
+            continuations=continuations,
         )
     except Exception:
         logger.warning(

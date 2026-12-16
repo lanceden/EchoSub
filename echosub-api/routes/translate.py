@@ -21,8 +21,10 @@ from services.srt import (
 )
 from services.batch_translator import (
     QualityMode,
+    align_batch_end,
     clamp_batch_size,
     extract_auto_glossary,
+    proofread_names,
     retranslate_in_window,
     supports_batch_translation,
     translate_batch,
@@ -178,6 +180,7 @@ async def _run_translation_into_job(
     quality_mode: QualityMode = "fast",
     batch_size: int = 40,
     auto_glossary: bool = True,
+    asr_source: bool = False,
 ) -> None:
     total = len(entries)
     job.source_lang = source_lang
@@ -204,6 +207,20 @@ async def _run_translation_into_job(
     )
 
     if use_high_quality:
+        # 只校正剛由語音辨識產生、尚未翻譯的原文；續譯時沿用已存的版本
+        if asr_source and start_index == 0:
+            await job.set_status(
+                "正在校正聽錯的人名...", stage="translating", total=total
+            )
+            entries = await proofread_names(
+                translator, entries, source_lang=source_lang, target_lang=target_lang
+            )
+            job.source_entries = [
+                {"index": e.index, "start": e.start, "end": e.end, "text": e.text}
+                for e in entries
+            ]
+            jobs.persist_job(job)
+
         effective_glossary = jobs.get_glossary()
         if auto_glossary:
             await job.set_status(
@@ -220,8 +237,9 @@ async def _run_translation_into_job(
             )
 
         step = clamp_batch_size(batch_size)
-        for batch_start in range(start_index, total, step):
-            batch_end = min(total, batch_start + step)
+        batch_start = start_index
+        while batch_start < total:
+            batch_end = align_batch_end(entries, batch_start, step)
             await job.set_status(
                 f"高品質批次翻譯中（第 {batch_start + 1}–{batch_end} / {total} 句）...",
                 stage="translating",
@@ -270,6 +288,7 @@ async def _run_translation_into_job(
                         "en": entry.text,
                     }
                 )
+            batch_start = batch_end
         return
 
     await job.set_status(
@@ -883,6 +902,7 @@ def launch_url_job(
     is_youtube = extract_youtube_id(url) is not None
 
     async def runner(job: TranslationJob) -> None:
+        asr_source = False
         if (
             initial_title
             and initial_title.strip()
@@ -954,6 +974,7 @@ def launch_url_job(
                         language=source_lang,
                         on_progress=_make_whisper_progress(job, whisper_msg),
                     )
+                    asr_source = True
         else:
             await job.set_status("正在解析線上影片串流網址...", stage="fetching")
             info = await extract_stream_info(url, preferred_lang=src)
@@ -1023,6 +1044,7 @@ def launch_url_job(
                         language=source_lang,
                         on_progress=_make_whisper_progress(job, whisper_msg),
                     )
+                    asr_source = True
 
         if not entries:
             raise RuntimeError("未能取得任何字幕內容")
@@ -1039,6 +1061,7 @@ def launch_url_job(
                 quality_mode=resolved_quality,
                 batch_size=settings.high_quality_batch_size,
                 auto_glossary=settings.high_quality_auto_glossary,
+                asr_source=asr_source,
             )
         finally:
             if title_task is not None and not title_task.done():
@@ -1102,6 +1125,7 @@ def launch_media_path_job(
             quality_mode=resolved_quality,
             batch_size=settings.high_quality_batch_size,
             auto_glossary=settings.high_quality_auto_glossary,
+            asr_source=True,
         )
 
     job = jobs.create_job(
@@ -1252,6 +1276,7 @@ async def media_transcribe_stream(
             quality_mode=resolved_quality,
             batch_size=settings.high_quality_batch_size,
             auto_glossary=settings.high_quality_auto_glossary,
+            asr_source=True,
         )
 
     job = jobs.create_job(

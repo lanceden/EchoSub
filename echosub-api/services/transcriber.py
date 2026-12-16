@@ -107,10 +107,24 @@ def _fits_limits(text: str, duration: float, word_count: int) -> bool:
     return len(text) <= MAX_CUE_CHARS and word_count <= MAX_CUE_WORDS
 
 
+def _glue_subwords(words: list[Any]) -> list[Any]:
+    """Whisper 會把 three-day 拆成 " three"、"-day"；沒有前導空格的詞併回前一個詞，避免從中切開。
+    中日韓文的詞本來就不帶空格，維持原樣。"""
+    glued: list[Any] = []
+    for w in words:
+        text = str(w.word)
+        if glued and not text[:1].isspace() and not _is_cjk(str(glued[-1].word) + text):
+            prev = glued[-1]
+            glued[-1] = SimpleNamespace(word=f"{prev.word}{text}", start=prev.start, end=w.end)
+        else:
+            glued.append(w)
+    return glued
+
+
 def _split_words(words: list[Any]) -> list[list[Any]]:
     """把超過上限的詞清單切開，依序優先在句尾標點、最長停頓、逗號處，最後才硬切。"""
     parts: list[list[Any]] = []
-    rest = words
+    rest = _glue_subwords(words)
     while rest:
         start = float(rest[0].start)
         candidates = [

@@ -89,3 +89,10 @@ def test_tidy_merges_fragment_into_closer_neighbor():
 def test_tidy_merges_fragment_into_nearer_neighbor_after_full_sentence():
     out = _tidy_cues([(0.0, 2.0, "Stop."), (2.25, 2.3, "Now"), (2.35, 4.0, "we go.")])
     assert out == [(0.0, 2.0, "Stop."), (2.25, 4.0, "Now we go.")]
+
+
+def test_split_never_cuts_inside_a_hyphenated_word():
+    # Whisper 會把 three-day 拆成 " three" 與 "-day" 兩個詞
+    words = [(f" w{i}", i * 1.0, i + 1.0) for i in range(5)]
+    words += [(" three", 5.0, 6.0), ("-day", 6.0, 6.5), (" trip", 6.5, 7.0)]
+    assert [e.text for e in _run(*words)] == ["w0 w1 w2 w3 w4", "three-day trip"]

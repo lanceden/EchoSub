@@ -44,10 +44,14 @@ import {
   SettingsModal,
   SummaryModal,
   TranscriptSidebar,
+  TranslationQualityPopover,
+  DEFAULT_QUALITY_SETTINGS,
+  type AppSettingsPayload,
   type SavedHealthSnapshot,
   type SubtitleCue,
   type SubtitleDisplayMode,
   type SubtitleFontScale,
+  type TranslationQualitySettings,
   ServerModelStatus,
   useServerModelState,
 } from "@echosub/shared";
@@ -206,7 +210,56 @@ export default function App() {
   const [historyJobs, setHistoryJobs] = useState<HistoryJobSummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [qualitySettings, setQualitySettings] =
+    useState<TranslationQualitySettings>(DEFAULT_QUALITY_SETTINGS);
   const [manualOpen, setManualOpen] = useState(false);
+
+  const refreshQualitySettings = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/settings`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as AppSettingsPayload;
+      setQualitySettings({
+        online_translation_quality: data.online_translation_quality ?? "fast",
+        local_translation_quality: data.local_translation_quality ?? "high",
+        srt_translation_quality: data.srt_translation_quality ?? "high",
+        high_quality_batch_size: data.high_quality_batch_size ?? 40,
+        high_quality_auto_glossary: data.high_quality_auto_glossary ?? true,
+        supports_high_quality_batch: data.supports_high_quality_batch ?? true,
+      });
+    } catch {
+      // 後端尚未就緒時維持預設值
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!health?.online) return;
+    let cancelled = false;
+    fetch(`${API_BASE_URL}/settings`, { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as AppSettingsPayload;
+      })
+      .then((data) => {
+        if (cancelled || !data) return;
+        setQualitySettings({
+          online_translation_quality: data.online_translation_quality ?? "fast",
+          local_translation_quality: data.local_translation_quality ?? "high",
+          srt_translation_quality: data.srt_translation_quality ?? "high",
+          high_quality_batch_size: data.high_quality_batch_size ?? 40,
+          high_quality_auto_glossary: data.high_quality_auto_glossary ?? true,
+          supports_high_quality_batch: data.supports_high_quality_batch ?? true,
+        });
+      })
+      .catch(() => {
+        // 後端尚未就緒時維持預設值
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [health?.online]);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try {
       const saved = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
@@ -1828,39 +1881,56 @@ export default function App() {
 
             {/* Compact Source Bar */}
             <section className="space-y-2.5 rounded-xl border border-white/[0.06] bg-[#242736]/75 p-3">
-              <div className="flex flex-wrap items-center gap-1">
-                {(
-                  [
-                    { id: "youtube", label: "線上影片網址", icon: Link2 },
-                    { id: "media", label: "本地影片 / 音檔 (Whisper)", icon: Film },
-                    { id: "srt", label: "開啟 SRT / VTT", icon: FileText },
-                  ] as const
-                ).map(({ id, label, icon: Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => {
-                      setSourceTab(id);
-                      if (id === "media" && selectedMediaPath && !isLocalMedia) {
-                        setIsLocalMedia(true);
-                        setActiveUrl(
-                          `${API_BASE_URL}/media/local?path=${encodeURIComponent(selectedMediaPath)}`,
-                        );
-                      } else if (id === "youtube" && isLocalMedia && inputUrl.trim()) {
-                        setIsLocalMedia(false);
-                        setActiveUrl(inputUrl.trim());
-                      }
-                    }}
-                    className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
-                      sourceTab === id
-                        ? "bg-teal-500/15 text-teal-300 ring-1 ring-teal-400/35"
-                        : "text-[#969bb0] hover:bg-white/[0.05] hover:text-[#e4e6f0]"
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      { id: "youtube", label: "線上影片網址", icon: Link2 },
+                      { id: "media", label: "本地影片 / 音檔 (Whisper)", icon: Film },
+                      { id: "srt", label: "開啟 SRT / VTT", icon: FileText },
+                    ] as const
+                  ).map(({ id, label, icon: Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        setSourceTab(id);
+                        if (id === "media" && selectedMediaPath && !isLocalMedia) {
+                          setIsLocalMedia(true);
+                          setActiveUrl(
+                            `${API_BASE_URL}/media/local?path=${encodeURIComponent(selectedMediaPath)}`,
+                          );
+                        } else if (id === "youtube" && isLocalMedia && inputUrl.trim()) {
+                          setIsLocalMedia(false);
+                          setActiveUrl(inputUrl.trim());
+                        }
+                      }}
+                      className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                        sourceTab === id
+                          ? "bg-teal-500/15 text-teal-300 ring-1 ring-teal-400/35"
+                          : "text-[#969bb0] hover:bg-white/[0.05] hover:text-[#e4e6f0]"
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <TranslationQualityPopover
+                  apiBaseUrl={API_BASE_URL}
+                  activeSource={
+                    sourceTab === "youtube"
+                      ? "online"
+                      : sourceTab === "srt"
+                        ? "srt"
+                        : "local"
+                  }
+                  settings={qualitySettings}
+                  onChange={setQualitySettings}
+                  onOpenFullSettings={() => setSettingsOpen(true)}
+                  disabled={!health?.online}
+                />
               </div>
 
               {sourceTab === "youtube" && (
@@ -2326,6 +2396,7 @@ export default function App() {
             online: true,
           }));
           void refreshHealth();
+          void refreshQualitySettings();
         }}
       />
 

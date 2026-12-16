@@ -51,9 +51,32 @@ def _decode_audio_16k(audio_path: Path, sample_rate: int = 16000) -> np.ndarray:
 
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_SENTENCE_END_CHARS = (".", "!", "?", "…", "。", "！", "？")
 
 # (已辨識到的秒數, 音訊總秒數)
 ProgressCallback = Callable[[float, float], None]
+
+
+def _group_text(group: list[Any]) -> str:
+    return _WHITESPACE_RE.sub(" ", "".join(str(w.word) for w in group)).strip()
+
+
+def _starts_with_lowercase_letter(text: str) -> bool:
+    for ch in text:
+        if ch.isalpha():
+            return ch.islower()
+    return False
+
+
+def _is_orphan_lead_fragment(prev_text: str, next_text: str) -> bool:
+    """判斷前組是否為 Whisper 標錯時間的孤詞碎片（如 `Do` + 25s 靜音 + `you think...`）。"""
+    if not prev_text or not next_text:
+        return False
+    if prev_text.endswith(_SENTENCE_END_CHARS):
+        return False
+    if len(prev_text.split()) > 2:
+        return False
+    return _starts_with_lowercase_letter(next_text)
 
 
 def _report_segment_progress(
@@ -98,14 +121,37 @@ def _segments_to_entries(
                 else:
                     groups[-1].append(w)
 
+            # 整理各組文字與起訖時間，並將 Whisper 錯標在長靜音前的孤詞併回後續主句
+            normalized: list[tuple[float, float, str]] = []
             for group in groups:
-                text = _WHITESPACE_RE.sub(
-                    " ", "".join(str(w.word) for w in group)
-                ).strip()
+                text = _group_text(group)
                 if not text:
                     continue
                 start = max(0.0, float(group[0].start))
                 end = max(float(group[-1].end), start + 0.1)
+                normalized.append((start, end, text))
+
+            merged: list[tuple[float, float, str]] = []
+            i = 0
+            while i < len(normalized):
+                cur_start, cur_end, cur_text = normalized[i]
+                if i + 1 < len(normalized):
+                    next_start, next_end, next_text = normalized[i + 1]
+                    if _is_orphan_lead_fragment(cur_text, next_text):
+                        prev_end_floor = merged[-1][1] if merged else 0.0
+                        # 改採主句真實起點（略往前預留 0.15s 給併入的前導詞），丟棄飄移的舊時間戳
+                        adjusted_start = max(prev_end_floor, next_start - 0.15)
+                        normalized[i + 1] = (
+                            adjusted_start,
+                            max(next_end, adjusted_start + 0.1),
+                            f"{cur_text} {next_text}",
+                        )
+                        i += 1
+                        continue
+                merged.append((cur_start, cur_end, cur_text))
+                i += 1
+
+            for start, end, text in merged:
                 entries.append(
                     SubtitleEntry(
                         index=len(entries) + 1,

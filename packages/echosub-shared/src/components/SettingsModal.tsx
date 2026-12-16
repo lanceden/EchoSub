@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 
 import { ComponentInstaller } from "./ComponentInstaller";
+import type { TranslationQualityMode } from "./TranslationQualityPopover";
 
 export type TranslatorBackendType = "local" | "openai" | "anthropic" | "gemini";
 
@@ -40,6 +41,12 @@ export interface AppSettingsPayload {
   target_lang: string;
   preload_on_startup: boolean;
   auto_summary?: "off" | "queue" | "all";
+  online_translation_quality?: TranslationQualityMode;
+  local_translation_quality?: TranslationQualityMode;
+  srt_translation_quality?: TranslationQualityMode;
+  high_quality_batch_size?: number;
+  high_quality_auto_glossary?: boolean;
+  supports_high_quality_batch?: boolean;
   /** 舊版後端沒有以下欄位，undefined 視為可用 */
   local_model_available?: boolean;
   local_model_downloaded?: boolean;
@@ -345,6 +352,11 @@ function SettingsModalContent({
   const [targetLang, setTargetLang] = useState("zh-TW");
   const [preloadOnStartup, setPreloadOnStartup] = useState(false);
   const [autoSummary, setAutoSummary] = useState<"off" | "queue" | "all">("off");
+  const [onlineQuality, setOnlineQuality] = useState<TranslationQualityMode>("fast");
+  const [localQuality, setLocalQuality] = useState<TranslationQualityMode>("high");
+  const [srtQuality, setSrtQuality] = useState<TranslationQualityMode>("high");
+  const [highQualityBatchSize, setHighQualityBatchSize] = useState(40);
+  const [highQualityAutoGlossary, setHighQualityAutoGlossary] = useState(true);
   const [loadNow, setLoadNow] = useState(true);
   const [localAvailable, setLocalAvailable] = useState(true);
   const [whisperCpuOnly, setWhisperCpuOnly] = useState(false);
@@ -392,6 +404,11 @@ function SettingsModalContent({
         setTargetLang(data.target_lang);
         setPreloadOnStartup(Boolean(data.preload_on_startup));
         setAutoSummary(data.auto_summary ?? "off");
+        setOnlineQuality(data.online_translation_quality ?? "fast");
+        setLocalQuality(data.local_translation_quality ?? "high");
+        setSrtQuality(data.srt_translation_quality ?? "high");
+        setHighQualityBatchSize(data.high_quality_batch_size ?? 40);
+        setHighQualityAutoGlossary(data.high_quality_auto_glossary ?? true);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -556,6 +573,11 @@ function SettingsModalContent({
           target_lang: targetLang,
           preload_on_startup: preloadOnStartup,
           auto_summary: autoSummary,
+          online_translation_quality: onlineQuality,
+          local_translation_quality: localQuality,
+          srt_translation_quality: srtQuality,
+          high_quality_batch_size: highQualityBatchSize,
+          high_quality_auto_glossary: highQualityAutoGlossary,
           load_now: backend === "local" ? loadNow : true,
         }),
       });
@@ -1101,6 +1123,8 @@ function SettingsModalContent({
                     className="w-full rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs text-white outline-none focus:border-teal-400/60"
                   >
                     <option value="en">英文 (en)</option>
+                    <option value="es">西班牙文 (es)</option>
+                    <option value="it">義大利文 (it)</option>
                     <option value="ja">日文 (ja)</option>
                     <option value="ko">韓文 (ko)</option>
                     <option value="zh-CN">簡體中文 (zh-CN)</option>
@@ -1128,6 +1152,102 @@ function SettingsModalContent({
                   {whisperCpuOnly &&
                     "目前以 CPU 辨識語音，速度較慢，建議選用 small 或 base。"}
                 </p>
+              </div>
+
+              {/* Translation Quality */}
+              <div className="space-y-3 rounded-xl border border-white/10 bg-zinc-900/40 p-4">
+                <div>
+                  <h3 className="text-xs font-medium text-zinc-200">
+                    翻譯品質預設行為
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-zinc-500">
+                    「快速」為逐句即時串流；「高品質」採用批次上下文、TSV 索引防錯行與自動專有名詞表（HY-MT 等單句模型會自動退回逐句）。
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-zinc-300">
+                      線上影片預設
+                    </label>
+                    <select
+                      value={onlineQuality}
+                      onChange={(e) =>
+                        setOnlineQuality(e.target.value as TranslationQualityMode)
+                      }
+                      className="w-full rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs text-white outline-none focus:border-teal-400/60"
+                    >
+                      <option value="fast">快速（即時串流，預設）</option>
+                      <option value="high">高品質（批次上下文）</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-zinc-300">
+                      本地影音預設
+                    </label>
+                    <select
+                      value={localQuality}
+                      onChange={(e) =>
+                        setLocalQuality(e.target.value as TranslationQualityMode)
+                      }
+                      className="w-full rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs text-white outline-none focus:border-teal-400/60"
+                    >
+                      <option value="fast">快速（即時串流）</option>
+                      <option value="high">高品質（批次上下文，預設）</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-zinc-300">
+                      SRT / VTT 預設
+                    </label>
+                    <select
+                      value={srtQuality}
+                      onChange={(e) =>
+                        setSrtQuality(e.target.value as TranslationQualityMode)
+                      }
+                      className="w-full rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs text-white outline-none focus:border-teal-400/60"
+                    >
+                      <option value="fast">快速（即時串流）</option>
+                      <option value="high">高品質（批次上下文，預設）</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-1">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-zinc-300">
+                      高品質每批句數
+                    </label>
+                    <select
+                      value={highQualityBatchSize}
+                      onChange={(e) =>
+                        setHighQualityBatchSize(Number(e.target.value))
+                      }
+                      className="w-full rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs text-white outline-none focus:border-teal-400/60"
+                    >
+                      <option value={20}>20 句（較快出字、適合較小模型）</option>
+                      <option value={40}>40 句（平衡，預設）</option>
+                      <option value={60}>60 句（更長上下文）</option>
+                      <option value={80}>80 句（適合大型雲端模型）</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-end pb-1">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-200">
+                      <input
+                        type="checkbox"
+                        checked={highQualityAutoGlossary}
+                        onChange={(e) =>
+                          setHighQualityAutoGlossary(e.target.checked)
+                        }
+                        className="h-3.5 w-3.5 rounded border-white/20 bg-zinc-950 accent-teal-500"
+                      />
+                      <span>高品質模式自動抽取專有名詞表</span>
+                    </label>
+                  </div>
+                </div>
               </div>
 
               {/* Auto Summary */}

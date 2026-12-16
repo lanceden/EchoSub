@@ -94,6 +94,13 @@ class Settings(BaseSettings):
     context_window: int = 1  # 翻譯時附帶前後幾句作為上下文
     auto_summary: Literal["off", "queue", "all"] = "off"
 
+    # 翻譯品質模式（fast：逐句即時串流；high：批次上下文 + 索引防錯行 + 自動術語表）
+    online_translation_quality: Literal["fast", "high"] = "fast"
+    local_translation_quality: Literal["fast", "high"] = "high"
+    srt_translation_quality: Literal["fast", "high"] = "high"
+    high_quality_batch_size: int = 40
+    high_quality_auto_glossary: bool = True
+
     # CORS 設定（逗號分隔）
     cors_origins: str = "http://localhost:3000,http://localhost:3001"
 

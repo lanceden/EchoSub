@@ -440,3 +440,10 @@ def test_proofread_keeps_possessive_suffix(response):
     t = FakeBatchTranslator(Settings())
     t.batch_responses = [response]
     assert _proofread(t, _NAMES)[3] == "Glazer's dead."
+
+
+def test_proofread_does_not_swallow_part_of_a_compound_word():
+    texts = ["Glazer!", "Hey, Cropsey.", "Oh, Cropsey.", "See Cropsey.", "A Cropsymaniac."]
+    t = FakeBatchTranslator(Settings())
+    t.batch_responses = ["4\tCropsymaniac\tCropsey"]
+    assert _proofread(t, texts) == texts

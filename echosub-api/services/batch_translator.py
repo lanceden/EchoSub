@@ -337,6 +337,7 @@ async def _translate_single_batch_raw(
 
 MIN_NAME_OCCURRENCES = 3
 MIN_NAME_SIMILARITY = 0.6
+MAX_NAME_LENGTH_DIFF = 2
 PROOFREAD_CHUNK_LINES = 200
 _POSSESSIVE_RE = re.compile(r"['’]s$", re.IGNORECASE)
 _LATIN_RE = re.compile(r"[A-Za-z\u00c0-\u024f]")
@@ -368,6 +369,9 @@ def _is_safe_correction(line: str, full_text: str, heard: str, correct: str) -> 
     # 聽錯的詞與正確的詞發音、拼法會相近；差很多代表模型在換角色，不是訂正
     heard_key, correct_key = heard.casefold(), correct.casefold()
     if heard_key == correct_key:
+        return False
+    # 長度差太多代表會吃掉原文（例如把 Cropsymaniac 換成 Cropsey）
+    if abs(len(heard_key) - len(correct_key)) > MAX_NAME_LENGTH_DIFF:
         return False
     if SequenceMatcher(None, heard_key, correct_key).ratio() < MIN_NAME_SIMILARITY:
         return False

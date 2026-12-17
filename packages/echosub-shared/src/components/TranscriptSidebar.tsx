@@ -68,6 +68,7 @@ export default function TranscriptSidebar({
   const [draftZh, setDraftZh] = useState("");
   const [draftEn, setDraftEn] = useState("");
   const [retranslateHint, setRetranslateHint] = useState("");
+  const confirmDialogRef = useRef<HTMLDialogElement | null>(null);
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const activeItemRef = useRef<HTMLDivElement | null>(null);
 
@@ -173,7 +174,7 @@ export default function TranscriptSidebar({
               {onRetranslateAll && (
                 <button
                   type="button"
-                  onClick={onRetranslateAll}
+                  onClick={() => confirmDialogRef.current?.showModal()}
                   className="flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-xs text-zinc-300 transition hover:border-teal-400/40 hover:bg-white/10 hover:text-white"
                   title="用目前的翻譯引擎整份重新翻譯，完成後取代舊翻譯"
                 >
@@ -492,6 +493,47 @@ export default function TranscriptSidebar({
           </div>
         )}
       </aside>
+
+      {onRetranslateAll && (
+        // 原生 <dialog> 顯示在最上層，不受側欄的裁切影響，Esc 也能直接關閉
+        <dialog
+          ref={confirmDialogRef}
+          aria-labelledby="retranslate-title"
+          onKeyDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) e.currentTarget.close();
+          }}
+          className="m-auto w-[min(24rem,calc(100vw-2rem))] rounded-2xl border border-white/10 bg-[#1a1b26] p-0 text-zinc-100 shadow-2xl backdrop:bg-black/75 backdrop:backdrop-blur-sm"
+        >
+          <form method="dialog" className="space-y-4 p-5">
+            <div className="flex items-center gap-2">
+              <RefreshCw className="h-4 w-4 text-teal-400" />
+              <h2 id="retranslate-title" className="text-sm font-semibold">
+                重新翻譯整份字幕？
+              </h2>
+            </div>
+            <p className="text-xs leading-relaxed text-zinc-400">
+              會用目前的翻譯引擎與詞彙表重翻，完成後取代舊翻譯。手動修改過的句子也會被取代。
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="submit"
+                autoFocus
+                className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-zinc-300 transition hover:bg-white/10"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                onClick={onRetranslateAll}
+                className="rounded-lg bg-teal-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-teal-400"
+              >
+                重新翻譯
+              </button>
+            </div>
+          </form>
+        </dialog>
+      )}
     </div>
   );
 }

@@ -669,13 +669,6 @@ export default function Page() {
   const handleRetranslateAll = async () => {
     const jobId = currentJobIdRef.current;
     if (!jobId) return;
-    if (
-      !window.confirm(
-        "用目前的翻譯引擎整份重翻？完成後取代舊翻譯，手動修改過的句子也會被取代。",
-      )
-    ) {
-      return;
-    }
 
     abortControllerRef.current?.abort();
     const controller = new AbortController();
@@ -685,6 +678,15 @@ export default function Page() {
     setProgressText("準備重新翻譯...");
 
     try {
+      // 新任務的影片網址不同、播放器會重新載入：先存目前位置，才能接著原處播放
+      await fetch(`${API_BASE_URL}/jobs/${jobId}/position`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          position_ms: Math.round(jobPositionMsRef.current),
+        }),
+        signal: controller.signal,
+      });
       const res = await fetch(`${API_BASE_URL}/jobs/${jobId}/retranslate`, {
         method: "POST",
         signal: controller.signal,

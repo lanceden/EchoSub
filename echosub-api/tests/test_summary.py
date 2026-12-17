@@ -1,12 +1,15 @@
+import asyncio
 import json
 from pathlib import Path
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from config import Settings
 from routes.translate import router as translate_router
 from services.jobs import JobManager
+from services.summarizer import generate_job_summary
 from services.translator import TranslatorBackend
 
 
@@ -95,6 +98,95 @@ def _create_app_with_job(
     jobs._load_persisted_jobs()
 
     return TestClient(app), translator, "job_sum_1"
+
+
+class SlowSummaryTranslator(FakeSummaryTranslator):
+    """map 階段會 sleep 的替身，愈前面的段落愈晚完成。"""
+
+    def __init__(self, *, backend: str = "openai", fail_chunk: int | None = None) -> None:
+        super().__init__([])
+        self.backend = backend
+        self.fail_chunk = fail_chunk
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self.started: list[int] = []
+        self.cancelled: list[int] = []
+        self.reduce_prompts: list[str] = []
+
+    @property
+    def backend_name(self) -> str:
+        return self.backend
+
+    async def generate_text(self, system_prompt: str, user_prompt: str, **_) -> str:
+        if "合併去重" in user_prompt:
+            self.reduce_prompts.append(user_prompt)
+            return json.dumps({"summary_md": "總結", "chapters": []}, ensure_ascii=False)
+        idx = int(user_prompt.split("第 ", 1)[1].split("/", 1)[0])
+        self.started.append(idx)
+        self.in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        try:
+            if idx == self.fail_chunk:
+                await asyncio.sleep(0.01)
+                raise RuntimeError(f"chunk {idx} failed")
+            await asyncio.sleep(0.02 * (7 - idx))
+            return f"NOTE-{idx}"
+        except asyncio.CancelledError:
+            self.cancelled.append(idx)
+            raise
+        finally:
+            self.in_flight -= 1
+
+
+def _summarize_six_chunks(translator: SlowSummaryTranslator) -> dict:
+    cues = [
+        {"id": i + 1, "start_ms": i * 1000, "end_ms": (i + 1) * 1000, "zh": "字" * 6000}
+        for i in range(6)
+    ]
+    return asyncio.run(
+        generate_job_summary(translator=translator, cues=cues, title="長片")
+    )
+
+
+def test_summary_map_runs_concurrently_with_limit_and_keeps_order():
+    translator = SlowSummaryTranslator()
+
+    _summarize_six_chunks(translator)
+
+    assert translator.max_in_flight == 3
+    prompt = translator.reduce_prompts[0]
+    positions = [prompt.index(f"NOTE-{i}") for i in range(1, 7)]
+    assert positions == sorted(positions)
+
+
+def test_summary_map_failure_cancels_remaining_calls():
+    translator = SlowSummaryTranslator(fail_chunk=2)
+
+    async def run() -> list[int]:
+        cues = [
+            {"id": i + 1, "start_ms": i * 1000, "end_ms": (i + 1) * 1000, "zh": "字" * 6000}
+            for i in range(6)
+        ]
+        with pytest.raises(RuntimeError, match="chunk 2 failed"):
+            await generate_job_summary(translator=translator, cues=cues, title="長片")
+        # 在事件迴圈關閉前取快照，避免把 asyncio.run 的收尾取消算進來
+        await asyncio.sleep(0.2)
+        return list(translator.cancelled)
+
+    cancelled = asyncio.run(run())
+
+    assert sorted(cancelled) == [1, 3]
+    assert translator.started == [1, 2, 3]
+    assert translator.reduce_prompts == []
+
+
+def test_summary_map_stays_sequential_for_local_backend():
+    translator = SlowSummaryTranslator(backend="local")
+
+    _summarize_six_chunks(translator)
+
+    assert translator.max_in_flight == 1
+    assert translator.started == [1, 2, 3, 4, 5, 6]
 
 
 def test_get_and_create_summary_caches_in_sqlite(tmp_path: Path):

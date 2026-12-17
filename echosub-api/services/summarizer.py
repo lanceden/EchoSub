@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -12,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 _SINGLE_PASS_CHAR_LIMIT = 14_000
 _CHUNK_CHAR_LIMIT = 10_000
+_MAP_CONCURRENCY = 3
 
 _SYSTEM_PROMPT = (
     "You are an expert technical video note-taker. "
@@ -157,8 +159,14 @@ async def generate_job_summary(
         )
     else:
         chunks = _chunk_cues(cues, _CHUNK_CHAR_LIMIT)
-        partial_notes: list[str] = []
-        for idx, chunk in enumerate(chunks, start=1):
+        # 本地模型本來就由 `_lock` 串行化；若讓多個呼叫排隊，取消時會在推論執行緒
+        # 還沒結束時就釋放鎖，因此維持逐段呼叫。
+        concurrency = 1 if translator.backend_name == "local" else _MAP_CONCURRENCY
+        semaphore = asyncio.Semaphore(concurrency)
+        failed = False
+
+        async def summarize_chunk(idx: int, chunk: list[dict]) -> str:
+            nonlocal failed
             block = _format_cues_block(chunk)
             chunk_start = int(chunk[0].get("start_ms") or 0)
             chunk_end = int(chunk[-1].get("end_ms") or chunk_start)
@@ -169,14 +177,34 @@ async def generate_job_summary(
                 '{"summary": "本段重點", "chapters": [{"title": "...", "start_ms": 0, "end_ms": 60000, "bullets": ["..."]}]}\n\n'
                 f"逐字稿：\n{block}"
             )
-            chunk_raw = await translator.generate_text(
-                _SYSTEM_PROMPT,
-                chunk_prompt,
-                max_tokens=1536,
-                temperature=0.2,
-                target_lang=target_lang,
-            )
-            partial_notes.append(chunk_raw)
+            async with semaphore:
+                # 失敗的那一段釋放名額後，排隊者可能比取消更早被喚醒
+                if failed:
+                    return ""
+                try:
+                    return await translator.generate_text(
+                        _SYSTEM_PROMPT,
+                        chunk_prompt,
+                        max_tokens=1536,
+                        temperature=0.2,
+                        target_lang=target_lang,
+                    )
+                except Exception:
+                    failed = True
+                    raise
+
+        tasks = [
+            asyncio.create_task(summarize_chunk(idx, chunk))
+            for idx, chunk in enumerate(chunks, start=1)
+        ]
+        try:
+            # gather 依傳入順序回傳結果，合併 prompt 因此維持原本的段落順序
+            partial_notes = await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
         reduce_prompt = (
             f"影片標題：{title or '未命名影片'}\n\n"

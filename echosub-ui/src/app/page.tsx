@@ -310,8 +310,9 @@ export default function Page() {
   }, [activeUrl, isLocalMedia, selectedMediaName, videoTitle]);
 
   const detachVideo = useCallback((previous = videoRef.current) => {
-    // 畫面上本來就沒有影片時，保留上一次的暫存
-    if (previous?.activeUrl) setStashedVideo(previous);
+    // 畫面上本來就沒有影片時保留上一次的暫存；示範影片不是使用者的影片，不必還原
+    if (previous?.activeUrl === DEMO_VIDEO_URL) setStashedVideo(null);
+    else if (previous?.activeUrl) setStashedVideo(previous);
     activeUrlRef.current = "";
     setActiveUrl("");
     setIsLocalMedia(false);
@@ -1663,7 +1664,7 @@ export default function Page() {
                 <input
                   ref={matchingVideoInputRef}
                   type="file"
-                  accept="video/*,audio/*"
+                  accept="video/*,audio/*,.mkv,.webm,.mov,.mp4,.mp3,.wav,.m4a,.flac"
                   className="hidden"
                   onChange={(e) => {
                     setVideoTitle(null);

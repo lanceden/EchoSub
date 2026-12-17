@@ -20,6 +20,17 @@ _SYSTEM_PROMPT = (
 )
 
 
+class SummaryGenerationError(ValueError):
+    """模型回應無法作為章節筆記使用（不完整或沒有內容）。"""
+
+
+def _looks_like_json(raw: str) -> bool:
+    text = raw.strip()
+    return text.startswith(("{", "```")) or bool(
+        re.search(r'"(?:summary_md|summary|chapters)"\s*:', text)
+    )
+
+
 def _format_mmss(ms: int) -> str:
     total_sec = max(0, int(ms // 1000))
     hours, rem = divmod(total_sec, 3600)
@@ -88,7 +99,11 @@ def _normalize_chapters(
         else:
             end_ms = max(end_ms, start_ms)
 
-        raw_bullets = item.get("bullets") or []
+        raw_bullets = item.get("bullets")
+        if isinstance(raw_bullets, str):
+            raw_bullets = [raw_bullets]
+        elif not isinstance(raw_bullets, list):
+            raw_bullets = []
         bullets = [
             str(b).strip()
             for b in raw_bullets
@@ -194,6 +209,12 @@ async def generate_job_summary(
 
     parsed = _extract_json_object(raw)
     if parsed is None:
+        if not raw.strip():
+            raise SummaryGenerationError("模型沒有回傳任何內容，請重新生成")
+        if _looks_like_json(raw):
+            raise SummaryGenerationError(
+                "模型回應不完整（可能超過輸出長度上限），請重新生成"
+            )
         logger.warning("AI 摘要回傳非 JSON 格式，將以純文字總結降級儲存")
         return {
             "summary_md": raw.strip(),
@@ -206,6 +227,8 @@ async def generate_job_summary(
     chapters = _normalize_chapters(parsed.get("chapters"), max_end_ms=max_end_ms)
     if not summary_md and chapters:
         summary_md = "\n".join(f"- {ch['title']}" for ch in chapters)
+    if not summary_md:
+        raise SummaryGenerationError("模型回應沒有任何總結或章節，請重新生成")
 
     return {
         "summary_md": summary_md,

@@ -30,7 +30,7 @@ from services.batch_translator import (
     translate_batch,
 )
 from services.media_tools import find_ffmpeg
-from services.summarizer import generate_job_summary
+from services.summarizer import SummaryGenerationError, generate_job_summary
 from services.transcriber import WhisperTranscriber
 from services.translator import TranslatorBackend
 from services.youtube import (
@@ -801,12 +801,15 @@ async def create_job_summary(
         await translator.load()
 
     settings = get_settings()
-    result = await generate_job_summary(
-        translator=translator,
-        cues=list(job.cues),
-        title=job.source_label or "",
-        target_lang=job.target_lang or settings.target_lang,
-    )
+    try:
+        result = await generate_job_summary(
+            translator=translator,
+            cues=list(job.cues),
+            title=job.source_label or "",
+            target_lang=job.target_lang or settings.target_lang,
+        )
+    except SummaryGenerationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     saved = jobs.save_job_summary(
         job_id=job_id,
         summary_md=result["summary_md"],

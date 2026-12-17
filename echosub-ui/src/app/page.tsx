@@ -753,6 +753,8 @@ export default function Page() {
         setProgressPercent(null);
       }
     } finally {
+      // 還沒收到 job 事件就失敗或中止時，不能留給下一個任務誤用
+      pendingUploadUrlRef.current = null;
       setIsProcessing(false);
     }
   };

@@ -60,13 +60,20 @@ export default function TranscriptSidebar({
 }: Props) {
   const [query, setQuery] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
-  const [editingCueId, setEditingCueId] = useState<number | null>(null);
+  // 記住正在編輯的 cue 物件本身而非編號：不同來源的句子編號會重複
+  const [editingCue, setEditingCue] = useState<SubtitleCue | null>(null);
   const [draftZh, setDraftZh] = useState("");
   const [draftEn, setDraftEn] = useState("");
   const [retranslateHint, setRetranslateHint] = useState("");
-  const [savingCueId, setSavingCueId] = useState<number | null>(null);
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const activeItemRef = useRef<HTMLDivElement | null>(null);
+
+  // 該物件不在清單中代表字幕來源已切換（或該句已被改寫），取消編輯以免舊草稿寫進別的句子。
+  // 串流新增 cue 會保留既有物件，不會打斷編輯。
+  if (editingCue && !cues.includes(editingCue)) {
+    setEditingCue(null);
+    setRetranslateHint("");
+  }
 
   const filteredCues = useMemo(() => {
     const trimmed = query.trim().toLowerCase();
@@ -86,7 +93,7 @@ export default function TranscriptSidebar({
       !container ||
       !item ||
       query.trim() ||
-      editingCueId !== null
+      editingCue !== null
     ) {
       return;
     }
@@ -109,17 +116,19 @@ export default function TranscriptSidebar({
         behavior: "smooth",
       });
     }
-  }, [activeCueId, autoScroll, query, editingCueId]);
+  }, [activeCueId, autoScroll, query, editingCue]);
 
   const startEditing = (cue: SubtitleCue) => {
-    setEditingCueId(cue.id);
+    // 重翻中的句子稍後會被換掉，此時開編輯只會讓草稿遺失
+    if (cue.id === retranslatingCueId) return;
+    setEditingCue(cue);
     setDraftZh(cue.zh ?? "");
     setDraftEn(cue.en ?? "");
     setRetranslateHint("");
   };
 
   const cancelEditing = () => {
-    setEditingCueId(null);
+    setEditingCue(null);
     setRetranslateHint("");
   };
 
@@ -128,24 +137,20 @@ export default function TranscriptSidebar({
       cancelEditing();
       return;
     }
-    setSavingCueId(cueId);
-    try {
-      await onUpdateCue(cueId, {
-        zh: draftZh.trim(),
-        en: draftEn.trim(),
-      });
-      setEditingCueId(null);
-      setRetranslateHint("");
-    } finally {
-      setSavingCueId(null);
-    }
+    const target = editingCue;
+    await onUpdateCue(cueId, {
+      zh: draftZh.trim(),
+      en: draftEn.trim(),
+    });
+    // 等待期間使用者可能已改編輯別句，只關閉原本那一個
+    setEditingCue((current) => (current === target ? null : current));
   };
 
   const handleRetranslateInsideEdit = async (cueId: number) => {
     if (!onRetranslateCue) return;
+    const target = editingCue;
     await onRetranslateCue(cueId, retranslateHint.trim() || undefined);
-    setEditingCueId(null);
-    setRetranslateHint("");
+    setEditingCue((current) => (current === target ? null : current));
   };
 
   return (
@@ -232,9 +237,8 @@ export default function TranscriptSidebar({
           ) : (
             filteredCues.map((cue) => {
               const isActive = cue.id === activeCueId;
-              const isEditing = editingCueId === cue.id;
+              const isEditing = editingCue === cue;
               const isRetranslating = retranslatingCueId === cue.id;
-              const isSaving = savingCueId === cue.id;
 
               if (isEditing) {
                 return (
@@ -337,15 +341,10 @@ export default function TranscriptSidebar({
                       </button>
                       <button
                         type="button"
-                        disabled={isSaving}
                         onClick={() => void handleSaveEdit(cue.id)}
-                        className="flex items-center gap-1 rounded-lg bg-teal-500 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50"
+                        className="flex items-center gap-1 rounded-lg bg-teal-500 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-teal-400"
                       >
-                        {isSaving ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Check className="h-3 w-3" />
-                        )}
+                        <Check className="h-3 w-3" />
                         儲存 (Ctrl+Enter)
                       </button>
                     </div>

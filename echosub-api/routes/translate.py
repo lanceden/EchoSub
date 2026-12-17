@@ -648,6 +648,75 @@ async def resume_job_stream(request: Request, job_id: str):
     )
 
 
+@router.post("/jobs/{job_id}/retranslate")
+async def retranslate_job_stream(request: Request, job_id: str):
+    """用目前的翻譯引擎與詞彙表整份重翻已完成的任務；沿用原文（不重跑 Whisper），翻完才取代舊版。"""
+    settings = get_settings()
+    jobs = _get_jobs(request)
+    translator = _get_translator(request)
+    old = jobs.get_job(job_id)
+    if old is None:
+        raise HTTPException(status_code=404, detail="找不到指定的任務")
+    if old.status != "done":
+        raise HTTPException(status_code=409, detail="任務完成後才能重新翻譯")
+    if not old.source_entries:
+        raise HTTPException(status_code=409, detail="此任務缺少原文紀錄，無法重新翻譯")
+
+    source_entries = [dict(item) for item in old.source_entries]
+    entries = [
+        SubtitleEntry(
+            index=int(item["index"]),
+            start=str(item["start"]),
+            end=str(item["end"]),
+            text=str(item["text"]),
+        )
+        for item in source_entries
+    ]
+    if not await jobs.discard_unfinished_retranslations(job_id):
+        raise HTTPException(status_code=409, detail="這個任務正在重新翻譯中")
+
+    async def runner(job: TranslationJob) -> None:
+        await _run_translation_into_job(
+            job,
+            entries,
+            translator,
+            jobs=jobs,
+            source_lang=job.source_lang,
+            target_lang=job.target_lang,
+            context_window=settings.context_window,
+            quality_mode=_resolve_job_quality_mode(settings, job),
+            batch_size=settings.high_quality_batch_size,
+            auto_glossary=settings.high_quality_auto_glossary,
+            asr_source=job.kind == "media",
+        )
+
+    job = jobs.create_job(
+        kind=old.kind,
+        source_label=old.source_label,
+        runner=runner,
+        fields={
+            "replaces_job_id": job_id,
+            "file_name": old.file_name,
+            "media_path": old.media_path,
+            "remote_stream_url": old.remote_stream_url,
+            "remote_headers": dict(old.remote_headers),
+            "remote_is_hls": old.remote_is_hls,
+            "source_lang": old.source_lang,
+            "target_lang": old.target_lang,
+            "last_position_ms": old.last_position_ms,
+            "source_entries": source_entries,
+        },
+    )
+    if old.video_url:
+        # 指向後端媒體串流的網址帶有任務編號，要換成新任務的
+        job.video_url = old.video_url.replace(f"/jobs/{job_id}/", f"/jobs/{job.job_id}/")
+        jobs.persist_job(job)
+    return StreamingResponse(
+        jobs.stream_events(job),
+        media_type="application/x-ndjson; charset=utf-8",
+    )
+
+
 @router.delete("/jobs/{job_id}")
 async def cancel_job(request: Request, job_id: str):
     jobs = _get_jobs(request)

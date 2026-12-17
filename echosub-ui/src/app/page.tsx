@@ -666,6 +666,53 @@ export default function Page() {
     }
   };
 
+  const handleRetranslateAll = async () => {
+    const jobId = currentJobIdRef.current;
+    if (!jobId) return;
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setIsProcessing(true);
+    setProgressText("準備重新翻譯...");
+
+    try {
+      // 新任務的影片網址不同、播放器會重新載入：先存目前位置，才能接著原處播放
+      await fetch(`${API_BASE_URL}/jobs/${jobId}/position`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          position_ms: Math.round(jobPositionMsRef.current),
+        }),
+        signal: controller.signal,
+      });
+      const res = await fetch(`${API_BASE_URL}/jobs/${jobId}/retranslate`, {
+        method: "POST",
+        signal: controller.signal,
+      });
+      // 被拒絕時保留畫面上的舊字幕
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as {
+          detail?: string;
+        } | null;
+        throw new Error(data?.detail ?? `HTTP ${res.status}`);
+      }
+      setCues([]);
+      setProgressPercent(0);
+      await readNdjsonStream(res);
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") {
+        setProgressText(
+          `重新翻譯失敗：${err instanceof Error ? err.message : "無法連線後端"}`,
+        );
+        setProgressPercent(null);
+      }
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
   const handleCancelJob = async () => {
     const jobId = activeJobId;
     abortControllerRef.current?.abort();
@@ -1951,6 +1998,16 @@ export default function Page() {
                 onUpdateCue={handleUpdateCue}
                 onRetranslateCue={handleRetranslateCue}
                 onOpenGlossary={() => setGlossaryOpen(true)}
+                onRetranslateAll={
+                  currentJobId &&
+                  health?.online &&
+                  !isProcessing &&
+                  !resumableJob &&
+                  retranslatingCueId === null &&
+                  cues.length > 0
+                    ? handleRetranslateAll
+                    : undefined
+                }
               />
             </section>
           </div>

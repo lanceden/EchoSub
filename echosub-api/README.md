@@ -54,6 +54,7 @@ YouTube 抓取失效時，通常需要更新 `yt-dlp`。更新元件的主要套
 - `GET /jobs` / `GET /jobs/latest` / `GET /jobs/by_url` / `GET /jobs/{job_id}`：查詢 SQLite 翻譯歷史紀錄與單筆任務快照（含 `can_resume` 與已翻譯 `cues`）。
 - `GET /jobs/{job_id}/stream?from_index=0`：訂閱任務 NDJSON 串流，支援從指定句數補送。
 - `POST /jobs/{job_id}/resume`：從中斷、取消或重啟時的句數斷點續譯，不重跑 Whisper 與已完成句子。
+- `POST /jobs/{job_id}/retranslate`：用目前的翻譯引擎與詞彙表整份重翻已完成的任務（沿用原文，不重跑 Whisper），以 NDJSON 串流回傳；建立新任務，完成後刪除舊任務。任務未完成、缺少原文或已在重翻時回 `409`。
 - `DELETE /jobs/{job_id}` / `DELETE /jobs/{job_id}/record`：取消執行中任務（保留進度供續譯）或從 SQLite 永久刪除紀錄。
 - `POST /youtube/translate_stream`：JSON body `{ "url": "https://youtu.be/...", "fallback_whisper": true }`，以 `application/x-ndjson` 串流回傳 `status`、`cue`、`done`、`error` 事件（命中既有紀錄時自動重播或續譯）。Whisper 辨識階段的 `status` 事件另帶 `progress`（0–100，依已辨識的音訊位置計算），訊息內也會附上目前位置／總長。
 - `POST /media/transcribe_path_stream` / `GET /media/local`：桌面端零上傳直連磁碟轉錄與影音串流（支援 `transcode=1` FFmpeg 轉碼）。

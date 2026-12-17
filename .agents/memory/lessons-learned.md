@@ -6,3 +6,9 @@
 - 原因：`vad_filter=True` 把整段判為非語音，Whisper 完全沒收到。
 - 處理：`services/transcriber.py` 對超過 20 秒、非靜音的缺口關掉 VAD 補辨識。
 - 注意：缺口要看詞級時間（VAD 會把兩側接成同一段）；關掉 VAD 後會出現 "Thank you."、"I don't know." 等幻覺套話，且信心值與真台詞重疊，需另外比對套話清單。
+
+## 全螢幕抽屜會蓋到桌面版視窗控制列（2026-12-17）
+
+- 症狀：批次佇列抽屜的關閉鈕與視窗的關閉鈕重疊。
+- 原因：`titleBarOverlay` 的原生按鈕浮在網頁上方 40px，`fixed inset-0` 的右側抽屜正好伸進去。
+- 處理：右側貼齊的浮層用 `top: env(titlebar-area-height, 0px)`，網頁版沒有此變數會退回 0。

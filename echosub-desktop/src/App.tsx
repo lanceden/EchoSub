@@ -41,6 +41,7 @@ import {
   ManualModal,
   parseSubtitleText,
   QueueDrawer,
+  type QueueItemData,
   SettingsModal,
   SummaryModal,
   TranscriptSidebar,
@@ -819,6 +820,34 @@ export default function App() {
       cancelled = true;
     };
   }, [health?.online, attachToJobStream, refreshHistory, refreshGlossary]);
+
+  // 批次佇列在後端執行，抽屜關閉後仍會繼續：輪詢佇列，有項目結束就更新最近紀錄
+  useEffect(() => {
+    if (!health?.online) return;
+    let finished = "";
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/queue`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as { items?: QueueItemData[] };
+        const next = (data.items ?? [])
+          .filter((i) => i.status !== "pending" && i.status !== "running")
+          .map((i) => `${i.item_id}:${i.status}`)
+          .join();
+        if (next === finished) return;
+        finished = next;
+        void refreshHistory();
+      } catch {
+        // ignore offline error
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [health?.online, refreshHistory]);
+
+  // 互動任務結束（完成、停止或失敗）後同樣更新最近紀錄
+  useEffect(() => {
+    if (!isProcessing && hasRestoredSessionRef.current) void refreshHistory();
+  }, [isProcessing, refreshHistory]);
 
   // 監聽從外部雙擊／拖到捷徑開啟的影片
   useEffect(() => {

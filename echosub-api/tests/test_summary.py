@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -181,3 +182,45 @@ def test_summary_long_transcript_uses_map_reduce(tmp_path: Path):
     assert res.status_code == 200
     assert len(translator.generate_calls) >= 3  # 至少 2 次 map + 1 次 reduce
     assert len(res.json()["summary"]["chapters"]) == 2
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"summary_md": "總結", "chapters": [{"title": "開場", "start_ms": 0',
+        '```json\n{"summary_md": "總結", "chapters": [{"title": "開場"}',
+        '以下是整理結果：{"summary_md": "總結", "chapters": [',
+        "",
+        "{}",
+        '{"summary_md": "", "chapters": []}',
+    ],
+)
+def test_summary_rejects_broken_or_empty_output(tmp_path: Path, raw: str):
+    good = json.dumps({"summary_md": "原本的總結", "chapters": []}, ensure_ascii=False)
+    client, _, job_id = _create_app_with_job(tmp_path, [good, raw])
+    assert client.post(f"/jobs/{job_id}/summary", json={"force": False}).status_code == 200
+
+    res = client.post(f"/jobs/{job_id}/summary", json={"force": True})
+
+    assert res.status_code == 502
+    assert "重新生成" in res.json()["detail"]
+    # 失敗時不可覆蓋已儲存的結果
+    saved = client.get(f"/jobs/{job_id}/summary").json()["summary"]
+    assert saved["summary_md"] == "原本的總結"
+
+
+@pytest.mark.parametrize(
+    ("bullets", "expected"),
+    [("單一重點", ["單一重點"]), (5, []), ({"a": "b"}, []), (["甲", None, "乙"], ["甲", "乙"])],
+)
+def test_summary_tolerates_wrong_bullets_type(tmp_path: Path, bullets, expected):
+    payload = json.dumps(
+        {"summary_md": "總結", "chapters": [{"title": "章節", "start_ms": 0, "bullets": bullets}]},
+        ensure_ascii=False,
+    )
+    client, _, job_id = _create_app_with_job(tmp_path, [payload])
+
+    res = client.post(f"/jobs/{job_id}/summary", json={"force": True})
+
+    assert res.status_code == 200
+    assert res.json()["summary"]["chapters"][0]["bullets"] == expected

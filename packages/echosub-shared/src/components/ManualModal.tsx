@@ -252,7 +252,7 @@ export default function ManualModal({
                     <strong className="text-white">顯示與外觀</strong>：工具列可切換「中英雙語 / 僅中文 / 僅原文」、字體大小（SM / MD / LG）與底色透明度。
                   </li>
                   <li>
-                    <strong className="text-white">劇院全螢幕</strong>：點擊下方工具列「全螢幕」按鈕（或按快捷鍵 <code className="text-teal-300">F</code>）可在全螢幕時保留自訂雙語字幕。
+                    <strong className="text-white">劇院全螢幕</strong>：點擊影片下方倍速旁的「全螢幕」按鈕（或按快捷鍵 <code className="text-teal-300">F</code>）可在全螢幕時保留自訂雙語字幕。
                   </li>
                   <li>
                     <strong className="text-white">逐句控制與 A-B 循環</strong>：支援上下句（<code className="text-teal-300">←</code>/<code className="text-teal-300">→</code>）、重播本句（<code className="text-teal-300">R</code>）、循環本句（<code className="text-teal-300">L</code>）、A-B 循環（<code className="text-teal-300">A</code>/<code className="text-teal-300">B</code>/<code className="text-teal-300">C</code>）與倍速切換，並自動記憶播放進度。

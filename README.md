@@ -15,7 +15,7 @@ Drop a local video or paste a YouTube URL to get a clickable, searchable bilingu
 
 - **Faster-Whisper GUI & Offline STT** — transcribe local videos/audio (`.mp4`, `.mkv`, `.webm`, `.mov`, `.mp3`, `.wav`) or uncaptioned YouTube videos locally with `faster-whisper`, with optional NVIDIA CUDA acceleration.
 - **Ollama, Local LLM & Cloud Translation** — stream sentence-by-sentence translations using **Ollama** (e.g. `hy-mt1.5:1.8b`), local **Hugging Face** models (`tencent/HY-MT1.5-1.8B`), **OpenAI**, **Anthropic Claude**, or **Google Gemini** — hot-swappable in the GUI without restarting.
-- **Interactive Bilingual Video Player** — click any transcript line to seek, search across both languages, drag/resize the subtitle overlay, use A-B loop, and export `.srt`, styled bilingual `.ass`, or AI-generated Markdown chapter notes.
+- **Interactive Bilingual Video Player** — click any transcript line to seek, search across both languages, drag/resize the subtitle overlay, use A-B loop, re-translate a whole transcript after switching models (no re-transcription), and export `.srt`, styled bilingual `.ass`, or AI-generated Markdown chapter notes.
 - **Zero-Setup Electron Desktop App** — portable Windows build bundles Python & FFmpeg (no terminal, no manual Python install), plays local files directly from disk with zero upload, supports batch queues, and persists progress in SQLite with resume-from-checkpoint.
 - **Web App & Browser Extension** — also ships a Next.js web player (with built-in Demo mode) and a zero-build Chrome/Edge extension to overlay bilingual subtitles directly on YouTube, Bilibili, and other video sites.
 

@@ -1017,7 +1017,7 @@ def launch_url_job(
             if not force_whisper:
                 await job.set_status("正在擷取 YouTube 字幕...", stage="fetching")
                 try:
-                    _, entries = await fetch_youtube_subtitles(
+                    _, detected_lang, entries = await fetch_youtube_subtitles(
                         url, preferred_lang=src
                     )
                 except Exception as exc:
@@ -1094,6 +1094,7 @@ def launch_url_job(
                         sub_res = await client.get(sub_url, headers=headers)
                         if sub_res.is_success:
                             entries = parse_subtitles(sub_res.text)
+                            detected_lang = info.get("subtitle_lang") or src
                 except Exception:
                     entries = []
 

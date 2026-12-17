@@ -43,6 +43,18 @@ def extract_youtube_id(url: str) -> str | None:
     return None
 
 
+def normalize_lang_code(code: str) -> str:
+    """把字幕軌的語言代碼（en-US、a.en、zh-Hans…）整理成翻譯器認得的代碼。"""
+    parts = code.strip().lower().removeprefix("a.").split("-")
+    if parts[0] != "zh":
+        return parts[0]
+    if parts[1:] and parts[1] in {"hans", "cn", "sg"}:
+        return "zh-CN"
+    if parts[1:] and parts[1] in {"hant", "tw", "hk", "mo"}:
+        return "zh-TW"
+    return "zh"
+
+
 def _merge_raw_snippets(
     snippets: list[dict],
     *,
@@ -125,7 +137,9 @@ def _merge_raw_snippets(
     return entries
 
 
-def _fetch_transcript_sync(video_id: str, languages: list[str]) -> list[SubtitleEntry]:
+def _fetch_transcript_sync(
+    video_id: str, languages: list[str]
+) -> tuple[str, list[SubtitleEntry]]:
     from youtube_transcript_api import YouTubeTranscriptApi
 
     api = YouTubeTranscriptApi()
@@ -155,12 +169,12 @@ def _fetch_transcript_sync(video_id: str, languages: list[str]) -> list[Subtitle
             for s in fetched
         ]
 
-    return _merge_raw_snippets(raw)
+    return normalize_lang_code(fetched.language_code), _merge_raw_snippets(raw)
 
 
 def _fetch_ytdlp_subtitles_sync(
     url: str, languages: list[str]
-) -> list[SubtitleEntry]:
+) -> tuple[str, list[SubtitleEntry]]:
     """當 youtube-transcript-api 失敗時，改用 yt-dlp 補抓 YouTube 原生／自動字幕。"""
     import httpx
     import yt_dlp
@@ -176,11 +190,11 @@ def _fetch_ytdlp_subtitles_sync(
         info = ydl.extract_info(url, download=False)
 
     if not isinstance(info, dict):
-        return []
+        return "", []
 
     def _pick_track(
         source: dict, preferred_exts: tuple[str, ...]
-    ) -> tuple[str, str] | None:
+    ) -> tuple[str, str, str] | None:
         # 優先依語言候選順序尋找；找不到再退而求其次取第一條可用軌道
         candidate_keys = [k for k in languages if k in source]
         for k in source:
@@ -191,7 +205,7 @@ def _fetch_ytdlp_subtitles_sync(
             for ext in preferred_exts:
                 for track in tracks:
                     if track.get("ext") == ext and track.get("url"):
-                        return ext, str(track["url"])
+                        return lang, ext, str(track["url"])
         return None
 
     manual_subs = info.get("subtitles") or {}
@@ -204,9 +218,10 @@ def _fetch_ytdlp_subtitles_sync(
         is_auto = True
 
     if picked is None:
-        return []
+        return "", []
 
-    ext, sub_url = picked
+    lang, ext, sub_url = picked
+    lang = normalize_lang_code(lang)
     headers = info.get("http_headers") or {}
     resp = httpx.get(sub_url, headers=headers, follow_redirects=True, timeout=20.0)
     resp.raise_for_status()
@@ -228,7 +243,7 @@ def _fetch_ytdlp_subtitles_sync(
                     "duration": dur_ms / 1000.0,
                 }
             )
-        return _merge_raw_snippets(raw)
+        return lang, _merge_raw_snippets(raw)
 
     entries = parse_subtitles(resp.text)
     if is_auto and entries:
@@ -251,14 +266,15 @@ def _fetch_ytdlp_subtitles_sync(
                     "duration": max(0.1, e_sec - s_sec),
                 }
             )
-        return _merge_raw_snippets(raw_vtt)
+        return lang, _merge_raw_snippets(raw_vtt)
 
-    return entries
+    return lang, entries
 
 
 async def fetch_youtube_subtitles(
     url: str, *, preferred_lang: str = "en"
-) -> tuple[str, list[SubtitleEntry]]:
+) -> tuple[str, str, list[SubtitleEntry]]:
+    """回傳 (影片 ID, 實際抓到的字幕語言, 字幕)。"""
     video_id = extract_youtube_id(url)
     if not video_id:
         raise ValueError("無法解析 YouTube 影片網址")
@@ -270,22 +286,22 @@ async def fetch_youtube_subtitles(
         lang_candidates.extend(["en-US", "en-GB"])
 
     try:
-        entries = await asyncio.to_thread(
+        lang, entries = await asyncio.to_thread(
             _fetch_transcript_sync, video_id, lang_candidates
         )
         if entries:
-            return video_id, entries
+            return video_id, lang, entries
     except Exception as primary_exc:
         logger.info(
             "youtube-transcript-api 擷取失敗 (%s)，改用 yt-dlp 補抓原生字幕",
             primary_exc,
         )
         try:
-            entries = await asyncio.to_thread(
+            lang, entries = await asyncio.to_thread(
                 _fetch_ytdlp_subtitles_sync, url, lang_candidates
             )
             if entries:
-                return video_id, entries
+                return video_id, lang, entries
         except Exception as fallback_exc:
             logger.info("yt-dlp 補抓字幕失敗: %s", fallback_exc)
         raise primary_exc
@@ -382,6 +398,7 @@ def _extract_stream_info_sync(url: str, preferred_lang: str) -> dict:
 
     # 檢查網站本身是否有現成字幕
     subtitle_url = None
+    subtitle_lang = None
     sub_sources = [info.get("subtitles") or {}, info.get("automatic_captions") or {}]
     lang_order = [preferred_lang] + (["en"] if preferred_lang != "en" else [])
     for source in sub_sources:
@@ -390,6 +407,7 @@ def _extract_stream_info_sync(url: str, preferred_lang: str) -> dict:
             for track in tracks:
                 if track.get("ext") in {"vtt", "srt"} and track.get("url"):
                     subtitle_url = track["url"]
+                    subtitle_lang = normalize_lang_code(lang)
                     break
             if subtitle_url:
                 break
@@ -402,6 +420,7 @@ def _extract_stream_info_sync(url: str, preferred_lang: str) -> dict:
         "is_hls": is_hls,
         "headers": headers,
         "subtitle_url": subtitle_url,
+        "subtitle_lang": subtitle_lang,
     }
 
 

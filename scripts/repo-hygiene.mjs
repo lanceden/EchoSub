@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const errors = [];
+const toRelPath = (fullPath) => path.relative(repoRoot, fullPath).replaceAll("\\", "/");
 
 const IGNORED_DIRS = new Set([
   ".git",
@@ -25,6 +26,8 @@ const IGNORED_DIRS = new Set([
   ".pytest_cache",
   ".jobs_cache",
 ]);
+// 其他工作階段的 git worktree（完整的 repo 副本），不屬於這份工作目錄。
+const IGNORED_PATHS = new Set([".claude/worktrees"]);
 const FORBIDDEN_FILES = new Set(["package-lock.json", "yarn.lock"]);
 const ROOT_ONLY_FILES = new Set(["pnpm-lock.yaml", "pnpm-workspace.yaml"]);
 
@@ -32,10 +35,10 @@ function walk(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (!IGNORED_DIRS.has(entry.name)) walk(fullPath);
+      if (!IGNORED_DIRS.has(entry.name) && !IGNORED_PATHS.has(toRelPath(fullPath))) walk(fullPath);
       continue;
     }
-    const relPath = path.relative(repoRoot, fullPath).replaceAll("\\", "/");
+    const relPath = toRelPath(fullPath);
     if (FORBIDDEN_FILES.has(entry.name)) {
       errors.push(`不允許的 lockfile：${relPath}（本專案統一使用 pnpm）`);
     }

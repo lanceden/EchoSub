@@ -144,8 +144,8 @@ export default function ManualModal({
                   <li>
                     <strong>匯入影片</strong>：
                     {isDesktop
-                      ? "貼上 YouTube / Bilibili / ok.ru 網址，或直接選擇／拖曳本地影片與 `.srt` 字幕檔。"
-                      : "貼上 YouTube / Bilibili / ok.ru 網址，或直接選擇本地影片與 `.srt` 字幕檔。"}
+                      ? "貼上 YouTube / ok.ru 網址，或直接選擇／拖曳本地影片與 `.srt` 字幕檔。"
+                      : "貼上 YouTube / ok.ru 網址，或直接選擇本地影片與 `.srt` 字幕檔。"}
                   </li>
                   <li>
                     <strong>即時觀看與互動</strong>：字幕會逐句串流顯示於影片與右側逐字稿；點擊任何一句可立即跳轉時間軸，最後也能一鍵匯出 `.srt`。
@@ -224,7 +224,7 @@ export default function ManualModal({
                 </h3>
                 <ul className="list-disc space-y-2.5 pl-5">
                   <li>
-                    <strong className="text-white">線上影片網址</strong>：貼上 YouTube、ok.ru、Bilibili、Vimeo 等連結，優先抓取現成字幕；若影片無字幕，會自動啟動本地 Whisper 進行語音辨識。{isDesktop && "有 NVIDIA 顯示卡時，可在「設定」→「選用元件」安裝「語音辨識 GPU 加速」。"}
+                    <strong className="text-white">線上影片網址</strong>：貼上 YouTube、ok.ru、Vimeo 等連結，優先抓取現成字幕；若影片無字幕，會自動啟動本地 Whisper 進行語音辨識。{isDesktop && "有 NVIDIA 顯示卡時，可在「設定」→「選用元件」安裝「語音辨識 GPU 加速」。"}
                   </li>
                   <li>
                     <strong className="text-white">本地影片 / 音檔（Whisper）</strong>：支援 `.mp4`、`.mkv`、`.webm`、`.mov`、`.mp3`、`.wav` 等格式。

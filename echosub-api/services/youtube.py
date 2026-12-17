@@ -523,7 +523,7 @@ async def download_media_from_url(
     preferred_lang: str = "en",
     on_progress: Callable[[str], None] | None = None,
 ) -> tuple[Path, Path | None]:
-    """用 yt-dlp 下載通用網站影片（如 ok.ru / Bilibili / Vimeo / X）與可用字幕。"""
+    """用 yt-dlp 下載通用網站影片（如 ok.ru / Vimeo / X）與可用字幕。"""
     return await asyncio.to_thread(
         _download_media_sync, url, output_dir, stem, preferred_lang, on_progress
     )

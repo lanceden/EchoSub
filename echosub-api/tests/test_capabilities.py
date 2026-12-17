@@ -67,6 +67,8 @@ def test_cublas_is_found_inside_torch_before_nvidia_package(tmp_path, monkeypatc
         folder.mkdir(parents=True)
         (folder / name).touch()
     (tmp_path / "torch" / "__init__.py").touch()
+    # 讓 nvidia 成為一般套件，避免與本機 site-packages 的 nvidia namespace 合併。
+    (tmp_path / "nvidia" / "__init__.py").touch()
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "torch", raising=False)
     monkeypatch.delitem(sys.modules, "nvidia", raising=False)

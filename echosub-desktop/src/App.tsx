@@ -2175,7 +2175,7 @@ export default function App() {
                     type="url"
                     value={inputUrl}
                     onChange={(e) => setInputUrl(e.target.value)}
-                    placeholder="貼上 YouTube / ok.ru / Bilibili / Vimeo 等影片網址（沒字幕會自動跑 Whisper）"
+                    placeholder="貼上 YouTube / ok.ru / Vimeo 等影片網址（沒字幕會自動跑 Whisper）"
                     className="flex-1 rounded-lg border border-white/[0.08] bg-[#161822] px-3 py-1.5 text-sm text-[#e4e6f0] placeholder:text-[#686d82] focus:border-teal-400/50 focus:outline-none select-text"
                   />
                   <div className="flex gap-2">

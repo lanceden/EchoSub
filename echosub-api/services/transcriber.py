@@ -73,6 +73,32 @@ MIN_CUE_SECONDS = 0.7
 DUPLICATE_GAP_SECONDS = 1.0
 FRAGMENT_GAP_SECONDS = 0.3
 
+# VAD 補辨識：配樂蓋過的喊叫常被 VAD 當成非語音整段丟掉
+SAMPLE_RATE = 16000
+RESCUE_MIN_GAP_SECONDS = 20.0
+RESCUE_PADDING_SECONDS = 0.5
+# 缺口內最大聲的一秒仍低於此音量（dBFS）視為靜音
+RESCUE_SILENCE_DBFS = -45.0
+RESCUE_MIN_LOGPROB = -1.0
+RESCUE_MAX_COMPRESSION_RATIO = 2.4
+# 關掉 VAD 後，Whisper 在沒人講話處常憑空生成的套話（只比對整段，已去掉空白與標點）
+_HALLUCINATION_PHRASES = frozenset(
+    {
+        "bye",
+        "hahaha",
+        "idontknow",
+        "oh",
+        "ohmygod",
+        "thankyou",
+        "thankyouforwatching",
+        "thanksforwatching",
+        "you",
+        "ご視聴ありがとうございました",
+        "謝謝觀看",
+        "谢谢观看",
+    }
+)
+
 # (已辨識到的秒數, 音訊總秒數)
 ProgressCallback = Callable[[float, float], None]
 
@@ -282,6 +308,82 @@ def _report_segment_progress(
             logger.debug("辨識進度回報失敗", exc_info=True)
 
 
+def _find_gaps(segments: list[Any], duration: float) -> list[tuple[float, float]]:
+    """找出長時間沒有任何詞的區間。
+
+    必須看詞級時間：VAD 會把缺口兩側接成同一段，segment 的起訖會橫跨缺口。
+    """
+    spans = sorted(
+        (float(item.start), float(item.end))
+        for seg in segments
+        for item in (getattr(seg, "words", None) or [seg])
+    )
+    gaps: list[tuple[float, float]] = []
+    covered = 0.0
+    for start, end in [*spans, (duration, duration)]:
+        if start - covered > RESCUE_MIN_GAP_SECONDS:
+            gaps.append((covered, start))
+        covered = max(covered, end)
+    return gaps
+
+
+# 配樂哼唱：整段只由這些音節組成（不含 no，"No, no, no" 是台詞）
+_VOCABLE_RE = re.compile(r"(?:(?:la|na|da|ha|ah|oh|mm)(?![a-z])[\W_]*)+")
+
+
+def _keep_rescued(seg: Any) -> bool:
+    """補辨識沒有 VAD 把關，丟掉信心過低、跳針與套話。"""
+    key = "".join(ch for ch in str(seg.text).casefold() if ch.isalnum())
+    return (
+        bool(key)
+        and key not in _HALLUCINATION_PHRASES
+        and not _VOCABLE_RE.fullmatch(str(seg.text).casefold().strip(" \t.,!?…-♪"))
+        and seg.avg_logprob >= RESCUE_MIN_LOGPROB
+        and seg.compression_ratio <= RESCUE_MAX_COMPRESSION_RATIO
+    )
+
+
+def _is_silent(clip: np.ndarray) -> bool:
+    peak = max(
+        float(np.sqrt(np.mean(np.square(clip[i : i + SAMPLE_RATE]))))
+        for i in range(0, len(clip), SAMPLE_RATE)
+    )
+    return peak < 10 ** (RESCUE_SILENCE_DBFS / 20)
+
+
+def _rescue_gaps(
+    model: Any, audio: np.ndarray, gaps: list[tuple[float, float]], *, language: str | None
+) -> list[Any]:
+    """對缺口關掉 VAD 再辨識一次，回傳時間已換算回原音訊的段落。"""
+    rescued: list[Any] = []
+    for begin, end in gaps:
+        offset = begin + RESCUE_PADDING_SECONDS
+        clip = audio[int(offset * SAMPLE_RATE) : int((end - RESCUE_PADDING_SECONDS) * SAMPLE_RATE)]
+        if len(clip) == 0 or _is_silent(clip):
+            continue
+        segments, _ = model.transcribe(
+            clip,
+            language=language,
+            vad_filter=False,
+            word_timestamps=True,
+            condition_on_previous_text=False,
+            beam_size=5,
+        )
+        for seg in segments:
+            if not _keep_rescued(seg):
+                continue
+            words = [
+                SimpleNamespace(word=w.word, start=w.start + offset, end=w.end + offset)
+                for w in seg.words or []
+            ]
+            rescued.append(
+                SimpleNamespace(
+                    text=seg.text, start=seg.start + offset, end=seg.end + offset, words=words
+                )
+            )
+    return rescued
+
+
 def _segments_to_entries(
     segments: Any,
     *,
@@ -327,6 +429,9 @@ def _segments_to_entries(
         start = max(0.0, float(getattr(seg, "start", 0.0)))
         end = max(float(getattr(seg, "end", start)), start + 0.1)
         cues.append((start, end, text))
+
+    # 補辨識的段落可能落在某個被 VAD 接起來的段落中間
+    cues.sort(key=lambda cue: cue[0])
 
     return [
         SubtitleEntry(
@@ -408,8 +513,13 @@ class WhisperTranscriber:
             segments = _report_segment_progress(
                 segments, float(getattr(info, "duration", 0.0) or 0.0), on_progress
             )
-        entries = _segments_to_entries(segments)
+        segments = list(segments)
         detected_lang = getattr(info, "language", None) or language or "en"
+        gaps = _find_gaps(segments, len(audio) / SAMPLE_RATE)
+        rescued = _rescue_gaps(model, audio, gaps, language=detected_lang)
+        if gaps:
+            logger.info("補辨識 %d 段長空檔，找回 %d 段語音", len(gaps), len(rescued))
+        entries = _segments_to_entries(segments + rescued)
         return detected_lang, entries
 
     def unload(self) -> None:

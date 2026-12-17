@@ -2337,6 +2337,16 @@ export default function App() {
 
                     <button
                       type="button"
+                      onClick={() => setFullscreenSignal((n) => n + 1)}
+                      title="劇院全螢幕（保留自訂雙語字幕，快捷鍵：F）"
+                      className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#161822] px-2 py-1 text-[#c8cce0] transition hover:border-teal-400/40 hover:bg-white/[0.08] hover:text-white"
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" />
+                      全螢幕
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => setShortcutHintOpen((v) => !v)}
                       title="查看播放快捷鍵"
                       className={`rounded-lg border p-1.5 transition ${
@@ -2451,15 +2461,6 @@ export default function App() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setFullscreenSignal((n) => n + 1)}
-                      title="劇院全螢幕（保留自訂雙語字幕，快捷鍵：F）"
-                      className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5 text-[#c8cce0] transition hover:border-teal-400/40 hover:bg-white/[0.08] hover:text-white"
-                    >
-                      <Maximize2 className="h-3.5 w-3.5" />
-                      全螢幕
-                    </button>
                     <button
                       type="button"
                       onClick={() => setResetSignal((n) => n + 1)}

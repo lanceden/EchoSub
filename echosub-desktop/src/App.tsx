@@ -488,6 +488,19 @@ export default function App() {
     }
   }, []);
 
+  // 畫面字幕換成不屬於任何任務的來源時，切斷與前一個任務的連結，
+  // 否則編輯、重翻、續譯與播放進度仍會寫進（或讀自）那個任務
+  const detachJob = useCallback(() => {
+    abortControllerRef.current?.abort();
+    saveSession(null);
+    setActiveJobId(null);
+    setCurrentJobId(null);
+    currentJobIdRef.current = null;
+    setResumableJob(null);
+    setRetranslatingCueId(null);
+    setIsProcessing(false);
+  }, []);
+
   const attachToJobStream = useCallback(
     async (jobId: string, label?: string) => {
       abortControllerRef.current?.abort();
@@ -496,6 +509,7 @@ export default function App() {
 
       setIsProcessing(true);
       setResumableJob(null);
+      setRetranslatingCueId(null);
       setCues([]);
       setProgressPercent(null);
       setProgressText(
@@ -510,8 +524,7 @@ export default function App() {
           { signal: controller.signal },
         );
         if (res.status === 404) {
-          saveSession(null);
-          setActiveJobId(null);
+          detachJob();
           setCues(DEMO_SUBTITLES);
           setProgressText("先前的背景任務已過期，已載入互動範例");
           return;
@@ -528,7 +541,7 @@ export default function App() {
         setIsProcessing(false);
       }
     },
-    [readNdjsonStream],
+    [detachJob, readNdjsonStream],
   );
 
   const refreshHealth = useCallback(async (): Promise<BackendHealth | null> => {
@@ -667,6 +680,7 @@ export default function App() {
       if (siblingSrt) {
         const parsed = parseSubtitleText(siblingSrt.content);
         if (parsed.length > 0) {
+          detachJob();
           setCues(parsed);
           setSiblingSrtOffer(null);
           setProgressPercent(null);
@@ -681,7 +695,7 @@ export default function App() {
       setProgressPercent(null);
       setProgressText(`已載入本地影片：${fileName}`);
     },
-    [],
+    [detachJob],
   );
 
   // 初次檢查後端狀態
@@ -908,6 +922,7 @@ export default function App() {
       await handleCancelJob();
     }
     const parsed = parseSubtitleText(siblingSrtOffer.content);
+    detachJob();
     setCues(parsed);
     setProgressPercent(null);
     setProgressText(
@@ -926,6 +941,7 @@ export default function App() {
     });
     setSelectedSrtFile(file);
     const parsed = parseSubtitleText(picked.content);
+    detachJob();
     setCues(parsed);
     setProgressPercent(null);
     setProgressText(`已載入 ${picked.fileName}（${parsed.length} 句）`);
@@ -966,19 +982,13 @@ export default function App() {
   };
 
   const handleLoadDemo = () => {
-    abortControllerRef.current?.abort();
-    saveSession(null);
-    setActiveJobId(null);
-    setCurrentJobId(null);
-    currentJobIdRef.current = null;
+    detachJob();
     setAbLoop(null);
     setPlaybackRate(1);
-    setResumableJob(null);
     setSiblingSrtOffer(null);
     setSelectedMediaPath(null);
     setSelectedMediaName(null);
     setVideoTitle(null);
-    setIsProcessing(false);
     setIsLocalMedia(false);
     setSourceTab("youtube");
     setInputUrl(DEMO_VIDEO_URL);
@@ -1377,6 +1387,8 @@ export default function App() {
         const data = (await res.json()) as {
           cue?: { zh?: string; en?: string };
         };
+        // 等待期間字幕來源已換掉：丟棄回應，免得套到同編號的別句
+        if (currentJobIdRef.current !== jobId) return;
         if (data.cue) {
           setCues((prev) =>
             prev.map((c) =>
@@ -1392,6 +1404,7 @@ export default function App() {
           setProgressText(`已使用目前模型與詞彙表重翻第 ${cueId} 句`);
         }
       } catch (err) {
+        if (currentJobIdRef.current !== jobId) return;
         setProgressText(
           `單句重翻失敗：${err instanceof Error ? err.message : "無法連線後端"}`,
         );
@@ -1439,6 +1452,7 @@ export default function App() {
       const text = await file.text();
       setSelectedSrtFile(file);
       const parsed = parseSubtitleText(text);
+      detachJob();
       setCues(parsed);
       setSourceTab("srt");
       setProgressPercent(null);

@@ -22,6 +22,7 @@ import {
   Settings,
   SkipBack,
   SkipForward,
+  Trash2,
   Sparkles,
   Square,
   Upload,
@@ -183,6 +184,10 @@ export default function App() {
   const [abLoop, setAbLoop] = useState<AbLoopRange | null>(null);
   const [togglePlaySignal, setTogglePlaySignal] = useState(0);
   const [fullscreenSignal, setFullscreenSignal] = useState(0);
+  // 最近紀錄的刪除需按兩次：第一次只標記待確認
+  const [pendingDeleteJobId, setPendingDeleteJobId] = useState<string | null>(
+    null,
+  );
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -1924,26 +1929,67 @@ export default function App() {
                     </p>
                   ) : (
                     completedHistoryJobs.map((job) => (
-                      <button
+                      <div
                         key={job.job_id}
-                        type="button"
-                        onClick={() => void handleSelectHistoryJob(job)}
-                        title={
-                          job.file_name !== job.source_label
-                            ? `${job.file_name}\n${job.source_label}`
-                            : job.file_name
-                        }
-                        className={`group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                        onMouseLeave={() => setPendingDeleteJobId(null)}
+                        className={`group flex w-full items-center rounded-lg text-xs transition ${
                           activeJobId === job.job_id
                             ? "bg-white/[0.09] text-white"
                             : "text-[#9ca1b6] hover:bg-white/[0.05] hover:text-[#e4e6f0]"
                         }`}
                       >
-                        <span className="truncate">{job.file_name}</span>
-                        <span className="shrink-0 font-mono text-[10px] text-[#686d82] group-hover:text-[#969bb0]">
-                          {job.completed}
-                        </span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleSelectHistoryJob(job)}
+                          title={
+                            job.file_name !== job.source_label
+                              ? `${job.file_name}\n${job.source_label}`
+                              : job.file_name
+                          }
+                          className="min-w-0 flex-1 truncate py-1.5 pl-2.5 pr-1 text-left"
+                        >
+                          {job.file_name}
+                        </button>
+                        {/* 句數與刪除按鈕疊在同一格，滑鼠移入（或鍵盤聚焦）時切換 */}
+                        <div className="relative mr-1 flex h-6 min-w-9 shrink-0 items-center justify-end">
+                          <span className="pr-1.5 font-mono text-[10px] text-[#686d82] group-has-focus-visible:invisible group-hover:invisible">
+                            {job.completed}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (pendingDeleteJobId !== job.job_id) {
+                                setPendingDeleteJobId(job.job_id);
+                                return;
+                              }
+                              setPendingDeleteJobId(null);
+                              void handleDeleteHistoryJob(job.job_id);
+                            }}
+                            onBlur={() => setPendingDeleteJobId(null)}
+                            title={
+                              pendingDeleteJobId === job.job_id
+                                ? "再按一次確認刪除"
+                                : "刪除此紀錄（不刪除原始影片檔）"
+                            }
+                            aria-label={
+                              pendingDeleteJobId === job.job_id
+                                ? `確認刪除 ${job.file_name}`
+                                : `刪除 ${job.file_name}`
+                            }
+                            className={`absolute inset-y-0 right-0 flex items-center justify-center whitespace-nowrap rounded-md px-1.5 opacity-0 transition focus-visible:opacity-100 group-has-focus-visible:opacity-100 group-hover:opacity-100 ${
+                              pendingDeleteJobId === job.job_id
+                                ? "bg-rose-500/25 text-[10px] font-medium text-rose-200"
+                                : "text-zinc-500 hover:bg-rose-500/15 hover:text-rose-300"
+                            }`}
+                          >
+                            {pendingDeleteJobId === job.job_id ? (
+                              "確認"
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
                     ))
                   )}
                 </div>

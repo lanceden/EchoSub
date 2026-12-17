@@ -164,13 +164,10 @@ export default function TranscriptSidebar({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-medium text-zinc-100">
               <Subtitles className="h-4 w-4 text-teal-400" />
-              <span>雙語逐字稿</span>
-              <span className="rounded-full bg-white/8 px-2 py-0.5 text-xs text-zinc-400">
-                {cues.length} 句
-              </span>
+              <span className="whitespace-nowrap">共：{cues.length} 句</span>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
               {onRetranslateAll && (
                 <button
                   type="button"

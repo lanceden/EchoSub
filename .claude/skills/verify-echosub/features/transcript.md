@@ -9,7 +9,7 @@
 
 ## How to get to it (user POV)
 
-右側「雙語逐字稿」欄，需先有字幕（完成一次翻譯，或從歷史紀錄載入）。
+右側逐字稿欄（標題顯示「共：N 句」），需先有字幕（完成一次翻譯，或從歷史紀錄載入）。
 
 ## Driving it with verify.mjs
 

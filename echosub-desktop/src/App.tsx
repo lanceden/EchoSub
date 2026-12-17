@@ -320,6 +320,13 @@ export default function App() {
   const lastSaveTsRef = useRef(0);
   const currentTimeMsRef = useRef(1000);
   const currentJobIdRef = useRef<string | null>(null);
+  // 換了影片但字幕仍屬於原任務時（編輯、重翻照樣寫回），不能把新影片的播放進度記到該任務
+  const activeUrlRef = useRef(activeUrl);
+  const jobVideoUrlsRef = useRef<string[]>([]);
+  const jobPositionMsRef = useRef(0);
+  useEffect(() => {
+    activeUrlRef.current = activeUrl;
+  }, [activeUrl]);
 
   const readNdjsonStream = useCallback(async (res: Response) => {
     if (!res.ok || !res.body) {
@@ -347,10 +354,28 @@ export default function App() {
         if (event.type === "job" && event.job_id) {
           setActiveJobId(event.job_id);
           setCurrentJobId(event.job_id);
+          const sameJob = event.job_id === currentJobIdRef.current;
           currentJobIdRef.current = event.job_id;
           setAbLoop(null);
           const restoredPos = event.last_position_ms ?? 0;
           lastSavedPosMsRef.current = restoredPos;
+          jobPositionMsRef.current = restoredPos;
+          // 記下這個任務對應的影片網址；沒有 video_url（SRT 任務）就是目前畫面上的影片。
+          // 同一任務重新串流（續譯）時，影片可能已經換掉，不能拿畫面上的來補
+          if (!sameJob) jobVideoUrlsRef.current = [];
+          const jobUrl = !event.video_url
+            ? null
+            : event.video_url.startsWith("http")
+              ? event.video_url
+              : `${API_BASE_URL}${event.video_url}`;
+          if (jobUrl) jobVideoUrlsRef.current.push(jobUrl);
+          else if (!sameJob) jobVideoUrlsRef.current.push(activeUrlRef.current);
+          // 本地檔案任務：切分頁或重新開啟同一個檔案時走的是路徑網址
+          if (event.kind === "media" && /[\\/]/.test(event.source_label ?? "")) {
+            jobVideoUrlsRef.current.push(
+              `${API_BASE_URL}/media/local?path=${encodeURIComponent(event.source_label!)}`,
+            );
+          }
           if (restoredPos > 2000) {
             setCurrentTimeMs(restoredPos);
             setSeekRequest((prev) => ({
@@ -426,6 +451,7 @@ export default function App() {
           const resolvedUrl = event.video_url.startsWith("http")
             ? event.video_url
             : `${API_BASE_URL}${event.video_url}`;
+          jobVideoUrlsRef.current.push(resolvedUrl);
           setIsLocalMedia(!event.is_hls);
           setActiveUrl(resolvedUrl);
         } else if (event.type === "status") {
@@ -1148,7 +1174,8 @@ export default function App() {
     setCurrentTimeMs(ms);
     currentTimeMsRef.current = ms;
     const jobId = currentJobIdRef.current;
-    if (!jobId) return;
+    if (!jobId || !jobVideoUrlsRef.current.includes(activeUrlRef.current)) return;
+    jobPositionMsRef.current = ms;
     const now = Date.now();
     if (
       now - lastSaveTsRef.current >= 3000 &&
@@ -1168,7 +1195,7 @@ export default function App() {
   useEffect(() => {
     const flushPosition = () => {
       const jobId = currentJobIdRef.current;
-      const pos = Math.round(currentTimeMsRef.current);
+      const pos = Math.round(jobPositionMsRef.current);
       if (!jobId || pos < 2000) return;
       void fetch(`${API_BASE_URL}/jobs/${jobId}/position`, {
         method: "PATCH",

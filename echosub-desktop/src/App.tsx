@@ -201,6 +201,8 @@ export default function App() {
     null,
   );
   const [videoTitle, setVideoTitle] = useState<string | null>(null);
+  // 畫面字幕來自字幕檔時記住它的檔名：影片仍在播放，但下載要沿用字幕檔名
+  const [subtitleFileName, setSubtitleFileName] = useState<string | null>(null);
   const [siblingSrtOffer, setSiblingSrtOffer] =
     useState<SiblingSrtInfo | null>(null);
   const [selectedSrtFile, setSelectedSrtFile] = useState<File | null>(null);
@@ -384,6 +386,9 @@ export default function App() {
             }));
           }
           const kind = event.kind ?? "youtube";
+          setSubtitleFileName(
+            kind === "srt" ? (event.source_label ?? null) : null,
+          );
           saveSession({
             jobId: event.job_id,
             kind,
@@ -525,6 +530,7 @@ export default function App() {
     setResumableJob(null);
     setRetranslatingCueId(null);
     setIsProcessing(false);
+    setSubtitleFileName(null);
   }, []);
 
   const attachToJobStream = useCallback(
@@ -968,6 +974,7 @@ export default function App() {
     setSelectedSrtFile(file);
     const parsed = parseSubtitleText(picked.content);
     detachJob();
+    setSubtitleFileName(picked.fileName);
     setCues(parsed);
     setProgressPercent(null);
     setProgressText(`已載入 ${picked.fileName}（${parsed.length} 句）`);
@@ -1035,16 +1042,18 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  const exportName = subtitleFileName || videoTitle || selectedMediaName;
+
   const handleDownloadSrt = async () => {
     if (cues.length === 0) return;
     const srt = buildSrtFromCues(cues);
     const fallbackName = buildDefaultSubtitleFilename(
-      videoTitle || selectedMediaName || selectedSrtFile?.name,
+      exportName,
       "srt",
     );
 
     if (desktop?.saveSrtDialog) {
-      const defaultPath = selectedMediaPath
+      const defaultPath = selectedMediaPath && !subtitleFileName
         ? buildDefaultExportPath(selectedMediaPath, "srt")
         : fallbackName;
       const res = await desktop.saveSrtDialog(defaultPath, srt);
@@ -1060,9 +1069,7 @@ export default function App() {
   const handleDownloadAss = async () => {
     if (cues.length === 0) return;
     const resolvedTitle =
-      videoTitle ||
-      selectedMediaName ||
-      selectedSrtFile?.name ||
+      exportName ||
       activeUrl ||
       "EchoSub Bilingual Subtitles";
     const ass = buildAssFromCues(cues, {
@@ -1071,12 +1078,12 @@ export default function App() {
       fontScale,
     });
     const fallbackName = buildDefaultSubtitleFilename(
-      videoTitle || selectedMediaName || selectedSrtFile?.name,
+      exportName,
       "ass",
     );
 
     if (desktop?.saveFileDialog) {
-      const defaultPath = selectedMediaPath
+      const defaultPath = selectedMediaPath && !subtitleFileName
         ? buildDefaultExportPath(selectedMediaPath, "ass")
         : fallbackName;
       const res = await desktop.saveFileDialog({
@@ -1480,6 +1487,7 @@ export default function App() {
       setSelectedSrtFile(file);
       const parsed = parseSubtitleText(text);
       detachJob();
+      setSubtitleFileName(file.name);
       setCues(parsed);
       setSourceTab("srt");
       setProgressPercent(null);
@@ -2464,7 +2472,7 @@ export default function App() {
         apiBaseUrl={API_BASE_URL}
         jobId={currentJobId}
         jobTitle={
-          videoTitle || selectedMediaName || activeUrl || "EchoSub 影片筆記"
+          exportName || activeUrl || "EchoSub 影片筆記"
         }
         sourceUrl={isLocalMedia ? null : activeUrl}
         cues={cues}
@@ -2477,7 +2485,7 @@ export default function App() {
         onExportMarkdown={
           desktop?.saveFileDialog
             ? async (content, defaultFilename) => {
-                const defaultPath = selectedMediaPath
+                const defaultPath = selectedMediaPath && !subtitleFileName
                   ? buildDefaultExportPath(selectedMediaPath, "md")
                   : defaultFilename;
                 const res = await desktop.saveFileDialog({

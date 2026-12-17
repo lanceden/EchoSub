@@ -198,6 +198,8 @@ export default function Page() {
     null,
   );
   const [videoTitle, setVideoTitle] = useState<string | null>(null);
+  // 畫面字幕來自字幕檔時記住它的檔名：影片仍在播放，但下載要沿用字幕檔名
+  const [subtitleFileName, setSubtitleFileName] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [qualitySettings, setQualitySettings] =
     useState<TranslationQualitySettings>(DEFAULT_QUALITY_SETTINGS);
@@ -347,6 +349,9 @@ export default function Page() {
             }));
           }
           const kind = event.kind ?? "youtube";
+          setSubtitleFileName(
+            kind === "srt" ? (event.source_label ?? null) : null,
+          );
           saveSession({
             jobId: event.job_id,
             kind,
@@ -469,6 +474,7 @@ export default function Page() {
     setResumableJob(null);
     setRetranslatingCueId(null);
     setIsProcessing(false);
+    setSubtitleFileName(null);
   }, []);
 
   const attachToJobStream = useCallback(
@@ -766,6 +772,7 @@ export default function Page() {
     const text = await file.text();
     const parsed = parseSubtitleText(text);
     detachJob();
+    setSubtitleFileName(file.name);
     setCues(parsed);
     setProgressPercent(null);
     setProgressText(`已載入 ${file.name}（${parsed.length} 句）`);
@@ -831,10 +838,12 @@ export default function Page() {
     URL.revokeObjectURL(url);
   };
 
+  const exportName = subtitleFileName || videoTitle || selectedMediaName;
+
   const handleDownloadSrt = () => {
     if (cues.length === 0) return;
     const filename = buildDefaultSubtitleFilename(
-      videoTitle || selectedMediaName || selectedSrtFile?.name,
+      exportName,
       "srt",
     );
     triggerBrowserDownload(filename, buildSrtFromCues(cues));
@@ -843,9 +852,7 @@ export default function Page() {
   const handleDownloadAss = () => {
     if (cues.length === 0) return;
     const resolvedTitle =
-      videoTitle ||
-      selectedMediaName ||
-      selectedSrtFile?.name ||
+      exportName ||
       activeUrl ||
       "EchoSub Bilingual Subtitles";
     const ass = buildAssFromCues(cues, {
@@ -854,7 +861,7 @@ export default function Page() {
       fontScale,
     });
     const filename = buildDefaultSubtitleFilename(
-      videoTitle || selectedMediaName || selectedSrtFile?.name,
+      exportName,
       "ass",
     );
     triggerBrowserDownload(filename, ass);
@@ -1917,7 +1924,7 @@ export default function Page() {
         apiBaseUrl={API_BASE_URL}
         jobId={currentJobId}
         jobTitle={
-          videoTitle || selectedMediaName || activeUrl || "EchoSub 影片筆記"
+          exportName || activeUrl || "EchoSub 影片筆記"
         }
         sourceUrl={sourceTab === "youtube" ? activeUrl : null}
         cues={cues}

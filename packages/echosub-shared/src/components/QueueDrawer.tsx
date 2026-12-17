@@ -174,7 +174,9 @@ export default function QueueDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm"
+      className="fixed inset-x-0 bottom-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm"
+      // 避開桌面版的視窗控制列（titleBarOverlay）；網頁版沒有此變數，退回 0
+      style={{ top: "env(titlebar-area-height, 0px)" }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

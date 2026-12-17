@@ -44,6 +44,8 @@ import {
   SettingsModal,
   SummaryModal,
   TranscriptSidebar,
+  NoVideoPlaceholder,
+  type VideoSnapshot,
   TranslationQualityPopover,
   DEFAULT_QUALITY_SETTINGS,
   type AppSettingsPayload,
@@ -330,7 +332,43 @@ export default function App() {
     activeUrlRef.current = activeUrl;
   }, [activeUrl]);
 
-  const readNdjsonStream = useCallback(async (res: Response) => {
+  // 只載入字幕時卸下原本的影片，避免字幕疊在不相干的畫面上
+  const videoRef = useRef<VideoSnapshot | null>(null);
+  const [stashedVideo, setStashedVideo] = useState<VideoSnapshot | null>(null);
+  useEffect(() => {
+    videoRef.current = {
+      activeUrl,
+      isLocalMedia,
+      selectedMediaName,
+      videoTitle,
+      selectedMediaPath,
+    };
+  }, [activeUrl, isLocalMedia, selectedMediaName, videoTitle, selectedMediaPath]);
+
+  const detachVideo = useCallback((previous = videoRef.current) => {
+    // 畫面上本來就沒有影片時，保留上一次的暫存
+    if (previous?.activeUrl) setStashedVideo(previous);
+    activeUrlRef.current = "";
+    setActiveUrl("");
+    setIsLocalMedia(false);
+    setSelectedMediaName(null);
+    setVideoTitle(null);
+    setSelectedMediaPath(null);
+    setSiblingSrtOffer(null);
+  }, []);
+
+  const restoreVideo = (snapshot: VideoSnapshot) => {
+    setActiveUrl(snapshot.activeUrl);
+    setIsLocalMedia(snapshot.isLocalMedia);
+    setSelectedMediaName(snapshot.selectedMediaName);
+    setVideoTitle(snapshot.videoTitle);
+    setSelectedMediaPath(snapshot.selectedMediaPath ?? null);
+  };
+
+  const readNdjsonStream = useCallback(async (
+    res: Response,
+    onJobKind?: (kind: string) => void,
+  ) => {
     if (!res.ok || !res.body) {
       const detail = await res.text();
       throw new Error(detail || `HTTP ${res.status}`);
@@ -354,6 +392,8 @@ export default function App() {
         const event = JSON.parse(trimmed) as StreamEvent;
 
         if (event.type === "job" && event.job_id) {
+          // 要在記錄任務影片網址之前通知，才不會把即將卸下的影片算進這個任務
+          onJobKind?.(event.kind ?? "youtube");
           setActiveJobId(event.job_id);
           setCurrentJobId(event.job_id);
           const sameJob = event.job_id === currentJobIdRef.current;
@@ -539,6 +579,9 @@ export default function App() {
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
+      // 呼叫端可能剛改過媒體名稱，趁尚未重新渲染先記下原本的影片
+      const previousVideo = videoRef.current;
+
       setIsProcessing(true);
       setResumableJob(null);
       setRetranslatingCueId(null);
@@ -561,7 +604,9 @@ export default function App() {
           setProgressText("先前的背景任務已過期，已載入互動範例");
           return;
         }
-        await readNdjsonStream(res);
+        await readNdjsonStream(res, (kind) => {
+          if (kind === "srt") detachVideo(previousVideo);
+        });
       } catch (err) {
         if ((err as Error).name !== "AbortError") {
           setProgressText(
@@ -573,7 +618,7 @@ export default function App() {
         setIsProcessing(false);
       }
     },
-    [detachJob, readNdjsonStream],
+    [detachJob, detachVideo, readNdjsonStream],
   );
 
   const refreshHealth = useCallback(async (): Promise<BackendHealth | null> => {
@@ -948,6 +993,20 @@ export default function App() {
     }
   };
 
+  // 只掛上影片：保留畫面上的字幕，不觸發辨識
+  const handlePickMatchingVideo = async () => {
+    if (!desktop) return;
+    const picked = await desktop.openMediaDialog();
+    if (!picked) return;
+    setSelectedMediaPath(picked.filePath);
+    setSelectedMediaName(picked.fileName);
+    setVideoTitle(null);
+    setIsLocalMedia(true);
+    setActiveUrl(
+      `${API_BASE_URL}/media/local?path=${encodeURIComponent(picked.filePath)}`,
+    );
+  };
+
   const handleApplySiblingSrt = async () => {
     if (!siblingSrtOffer) return;
     if (isProcessing) {
@@ -975,6 +1034,7 @@ export default function App() {
     const parsed = parseSubtitleText(picked.content);
     detachJob();
     setSubtitleFileName(picked.fileName);
+    detachVideo();
     setCues(parsed);
     setProgressPercent(null);
     setProgressText(`已載入 ${picked.fileName}（${parsed.length} 句）`);
@@ -1488,6 +1548,7 @@ export default function App() {
       const parsed = parseSubtitleText(text);
       detachJob();
       setSubtitleFileName(file.name);
+      detachVideo();
       setCues(parsed);
       setSourceTab("srt");
       setProgressPercent(null);
@@ -1608,7 +1669,7 @@ export default function App() {
                   ? "互動範例（Demo）"
                   : activeUrl
                     ? activeUrl.replace(/^https?:\/\/(www\.)?/, "")
-                    : selectedSrtFile?.name ?? null;
+                    : subtitleFileName ?? selectedSrtFile?.name ?? null;
               if (!label) return null;
               return (
                 <>
@@ -2082,7 +2143,16 @@ export default function App() {
             <section className="grid flex-1 grid-cols-1 items-stretch gap-4 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px]">
               {/* Left: Video + Subtitle Control Bar */}
               <div className="flex flex-col space-y-3">
-                {sourceTab === "media" && !isLocalMedia ? (
+                {!activeUrl && !(sourceTab === "media" && !isLocalMedia) ? (
+                  <NoVideoPlaceholder
+                    onPickVideo={() => void handlePickMatchingVideo()}
+                    onRestoreVideo={
+                      stashedVideo
+                        ? () => restoreVideo(stashedVideo)
+                        : undefined
+                    }
+                  />
+                ) : sourceTab === "media" && !isLocalMedia ? (
                   <div
                     role="button"
                     tabIndex={0}

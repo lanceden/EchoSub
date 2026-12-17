@@ -28,3 +28,7 @@ export {
   type TranslationSourceTab,
 } from "./components/TranslationQualityPopover";
 export * from "./components/ServerModelStatus";
+export {
+  default as NoVideoPlaceholder,
+  type VideoSnapshot,
+} from "./components/NoVideoPlaceholder";

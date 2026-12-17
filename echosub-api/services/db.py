@@ -62,6 +62,7 @@ class JobDatabase:
                     total INTEGER,
                     error TEXT,
                     last_position_ms INTEGER NOT NULL DEFAULT 0,
+                    replaces_job_id TEXT,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 );
@@ -152,6 +153,8 @@ class JobDatabase:
                 self._conn.execute(
                     "ALTER TABLE jobs ADD COLUMN last_position_ms INTEGER NOT NULL DEFAULT 0"
                 )
+            if "replaces_job_id" not in cols:
+                self._conn.execute("ALTER TABLE jobs ADD COLUMN replaces_job_id TEXT")
             self._conn.commit()
 
     def close(self) -> None:
@@ -181,6 +184,7 @@ class JobDatabase:
         updated_at: float,
         last_position_ms: int | None = None,
         source_entries: list[dict[str, Any]] | None = None,
+        replaces_job_id: str | None = None,
     ) -> None:
         resolved_file_name = (
             file_name.strip()
@@ -195,8 +199,8 @@ class JobDatabase:
                     job_id, kind, source_label, file_name, video_url, media_path,
                     remote_stream_url, remote_headers, remote_is_hls,
                     source_lang, target_lang, status, stage, message, total, error,
-                    last_position_ms, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    last_position_ms, created_at, updated_at, replaces_job_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     kind = excluded.kind,
                     source_label = excluded.source_label,
@@ -217,7 +221,8 @@ class JobDatabase:
                         WHEN ? IS NOT NULL THEN excluded.last_position_ms
                         ELSE jobs.last_position_ms
                     END,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    replaces_job_id = excluded.replaces_job_id
                 """,
                 (
                     job_id,
@@ -239,6 +244,7 @@ class JobDatabase:
                     pos_ms,
                     created_at,
                     updated_at,
+                    replaces_job_id,
                     last_position_ms,
                 ),
             )
@@ -602,6 +608,7 @@ class JobDatabase:
                     "source_lang": row["source_lang"],
                     "target_lang": row["target_lang"],
                     "status": row["status"],
+                    "replaces_job_id": row["replaces_job_id"],
                     "stage": row["stage"],
                     "message": row["message"],
                     "total": row["total"],

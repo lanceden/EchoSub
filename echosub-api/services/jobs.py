@@ -37,6 +37,7 @@ class TranslationJob:
     error: str | None = None
     last_position_ms: int = 0
     origin: str = "interactive"  # "interactive" | "queue"
+    replaces_job_id: str | None = None  # 重新翻譯：本任務完成後要刪除的舊任務
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     # 歷史任務啟動時只載入 metadata 與句數；字幕內容在第一次存取 cues／source_entries 時才由 loader 讀取。
@@ -285,6 +286,7 @@ class JobManager:
         video_url: str | None = None,
         origin: str = "interactive",
         runner: Callable[[TranslationJob], Awaitable[None]],
+        fields: dict | None = None,
     ) -> TranslationJob:
         job_id = uuid.uuid4().hex[:12]
         job = TranslationJob(
@@ -294,6 +296,8 @@ class JobManager:
             video_url=video_url,
             origin=origin,
         )
+        for name, value in (fields or {}).items():
+            setattr(job, name, value)
         self._jobs[job_id] = job
         self._persist_job(job)
 
@@ -363,6 +367,9 @@ class JobManager:
                 await job.mark_error(str(exc))
             finally:
                 self._persist_job(job)
+                if job.status == "done":
+                    # 此處到刪除完成之間不讓出事件迴圈，前端收到 done 時舊紀錄已移除
+                    await self._remove_replaced(job)
                 for cb in list(self._finish_callbacks):
                     try:
                         res = cb(job)
@@ -383,12 +390,33 @@ class JobManager:
             return None
         return max(self._jobs.values(), key=lambda j: j.created_at)
 
+    async def discard_unfinished_retranslations(self, job_id: str) -> bool:
+        """清掉同一任務先前沒翻完的重翻半成品；已有一個正在進行時回傳 False。"""
+        attempts = [j for j in self._jobs.values() if j.replaces_job_id == job_id]
+        if any(j.status == "running" for j in attempts):
+            return False
+        for attempt in attempts:
+            await self.delete_job_record(attempt.job_id)
+        return True
+
+    async def _remove_replaced(self, job: TranslationJob) -> None:
+        if job.replaces_job_id:
+            await self.delete_job_record(job.replaces_job_id)
+
+    def _is_pending_replacement(self, job: TranslationJob) -> bool:
+        """尚未完成、舊版仍在的重翻任務：找既有結果時要略過，讓舊版繼續可用。"""
+        return (
+            job.status in {"cancelled", "error"}
+            and job.replaces_job_id in self._jobs
+        )
+
     def find_latest_by_source(self, source_label: str) -> TranslationJob | None:
         target = source_label.strip()
         matches = [
             j
             for j in self._jobs.values()
             if j.source_label.strip() == target
+            and not self._is_pending_replacement(j)
             and (
                 j.status == "running"
                 or (j.status == "done" and j.cue_count > 0)
@@ -411,7 +439,7 @@ class JobManager:
 
         matches: list[TranslationJob] = []
         for j in self._jobs.values():
-            if j.kind != "media":
+            if j.kind != "media" or self._is_pending_replacement(j):
                 continue
             if not (
                 j.status == "running"
@@ -771,10 +799,17 @@ class JobManager:
                 cue_count_hint=data["cue_count"],
                 source_count_hint=data["source_count"],
                 content_loader=self._load_job_content,
+                replaces_job_id=data.get("replaces_job_id"),
             )
             self._jobs[job_id] = job
             if needs_update:
                 self._persist_job(job)
+
+        # 上次在「新版已存檔、舊版未刪」之間中斷時，啟動時補刪
+        for job in list(self._jobs.values()):
+            if job.status == "done" and job.replaces_job_id in self._jobs:
+                self._jobs.pop(job.replaces_job_id)
+                self._db.delete_job(job.replaces_job_id)
 
     def persist_job(self, job: TranslationJob) -> None:
         self._persist_job(job)
@@ -805,6 +840,7 @@ class JobManager:
                 updated_at=job.updated_at,
                 # 尚未載入內容的歷史任務不需重寫原文（資料庫內已有），避免觸發整批載入
                 source_entries=job._source_entries,
+                replaces_job_id=job.replaces_job_id,
             )
         except Exception:
             logger.debug("寫入任務至 SQLite 失敗", exc_info=True)

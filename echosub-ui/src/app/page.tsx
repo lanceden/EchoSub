@@ -1111,7 +1111,7 @@ export default function Page() {
           `單句重翻失敗：${err instanceof Error ? err.message : "無法連線後端"}`,
         );
       } finally {
-        setRetranslatingCueId(null);
+        if (currentJobIdRef.current === jobId) setRetranslatingCueId(null);
       }
     },
     [],

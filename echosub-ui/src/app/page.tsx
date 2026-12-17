@@ -666,6 +666,51 @@ export default function Page() {
     }
   };
 
+  const handleRetranslateAll = async () => {
+    const jobId = currentJobIdRef.current;
+    if (!jobId) return;
+    if (
+      !window.confirm(
+        "用目前的翻譯引擎整份重翻？完成後取代舊翻譯，手動修改過的句子也會被取代。",
+      )
+    ) {
+      return;
+    }
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setIsProcessing(true);
+    setProgressText("準備重新翻譯...");
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/jobs/${jobId}/retranslate`, {
+        method: "POST",
+        signal: controller.signal,
+      });
+      // 被拒絕時保留畫面上的舊字幕
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as {
+          detail?: string;
+        } | null;
+        throw new Error(data?.detail ?? `HTTP ${res.status}`);
+      }
+      setCues([]);
+      setProgressPercent(0);
+      await readNdjsonStream(res);
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") {
+        setProgressText(
+          `重新翻譯失敗：${err instanceof Error ? err.message : "無法連線後端"}`,
+        );
+        setProgressPercent(null);
+      }
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
   const handleCancelJob = async () => {
     const jobId = activeJobId;
     abortControllerRef.current?.abort();
@@ -1951,6 +1996,16 @@ export default function Page() {
                 onUpdateCue={handleUpdateCue}
                 onRetranslateCue={handleRetranslateCue}
                 onOpenGlossary={() => setGlossaryOpen(true)}
+                onRetranslateAll={
+                  currentJobId &&
+                  health?.online &&
+                  !isProcessing &&
+                  !resumableJob &&
+                  retranslatingCueId === null &&
+                  cues.length > 0
+                    ? handleRetranslateAll
+                    : undefined
+                }
               />
             </section>
           </div>

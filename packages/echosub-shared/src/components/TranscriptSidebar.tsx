@@ -40,6 +40,8 @@ interface Props {
     instruction?: string,
   ) => Promise<void> | void;
   onOpenGlossary?: () => void;
+  /** 整份重新翻譯；只在目前任務可重翻時傳入 */
+  onRetranslateAll?: () => void;
 }
 
 export default function TranscriptSidebar({
@@ -57,6 +59,7 @@ export default function TranscriptSidebar({
   onUpdateCue,
   onRetranslateCue,
   onOpenGlossary,
+  onRetranslateAll,
 }: Props) {
   const [query, setQuery] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
@@ -167,6 +170,18 @@ export default function TranscriptSidebar({
             </div>
 
             <div className="flex items-center gap-1.5">
+              {onRetranslateAll && (
+                <button
+                  type="button"
+                  onClick={onRetranslateAll}
+                  className="flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-xs text-zinc-300 transition hover:border-teal-400/40 hover:bg-white/10 hover:text-white"
+                  title="用目前的翻譯引擎整份重新翻譯，完成後取代舊翻譯"
+                >
+                  <RefreshCw className="h-3 w-3 text-teal-400" />
+                  重新翻譯
+                </button>
+              )}
+
               {onOpenGlossary && (
                 <button
                   type="button"

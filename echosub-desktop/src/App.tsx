@@ -209,6 +209,8 @@ export default function App() {
     null,
   );
   const [videoTitle, setVideoTitle] = useState<string | null>(null);
+  // 目前串流中的任務是否為線上影片，決定串流事件要不要當成本機媒體播放
+  const onlineMediaJobRef = useRef(false);
   // 畫面字幕來自字幕檔時記住它的檔名：影片仍在播放，但下載要沿用字幕檔名
   const [subtitleFileName, setSubtitleFileName] = useState<string | null>(null);
   const [siblingSrtOffer, setSiblingSrtOffer] =
@@ -419,8 +421,17 @@ export default function App() {
               : `${API_BASE_URL}${event.video_url}`;
           if (jobUrl) jobVideoUrlsRef.current.push(jobUrl);
           else if (!sameJob) jobVideoUrlsRef.current.push(activeUrlRef.current);
+          // 非 YouTube 的線上影片在後端也是 "media"，來源是網址，不可當成本機檔案
+          const isOnlineMedia =
+            event.kind === "media" &&
+            /^https?:\/\//i.test(event.source_label ?? "");
+          onlineMediaJobRef.current = isOnlineMedia;
           // 本地檔案任務：切分頁或重新開啟同一個檔案時走的是路徑網址
-          if (event.kind === "media" && /[\\/]/.test(event.source_label ?? "")) {
+          if (
+            event.kind === "media" &&
+            !isOnlineMedia &&
+            /[\\/]/.test(event.source_label ?? "")
+          ) {
             jobVideoUrlsRef.current.push(
               `${API_BASE_URL}/media/local?path=${encodeURIComponent(event.source_label!)}`,
             );
@@ -454,6 +465,18 @@ export default function App() {
             setInputUrl(event.video_url);
             setActiveUrl(event.video_url);
             setIsLocalMedia(false);
+          } else if (isOnlineMedia) {
+            setSourceTab("youtube");
+            setSelectedMediaPath(null);
+            setSelectedMediaName(null);
+            setVideoTitle(
+              event.file_name && !/^https?:\/\//i.test(event.file_name)
+                ? event.file_name
+                : null,
+            );
+            setInputUrl(event.source_label!);
+            setIsLocalMedia(false);
+            setActiveUrl(jobUrl ?? event.source_label!);
           } else if (event.kind === "media") {
             setSourceTab("media");
             if (event.source_label) {
@@ -504,7 +527,7 @@ export default function App() {
             ? event.video_url
             : `${API_BASE_URL}${event.video_url}`;
           jobVideoUrlsRef.current.push(resolvedUrl);
-          setIsLocalMedia(!event.is_hls);
+          setIsLocalMedia(!onlineMediaJobRef.current && !event.is_hls);
           setActiveUrl(resolvedUrl);
         } else if (event.type === "status") {
           setProgressText(event.message ?? "處理中...");

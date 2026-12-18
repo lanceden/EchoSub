@@ -2,6 +2,9 @@
   "name": "echosub",
   "private": true,
   "packageManager": "pnpm@11.21.0",
+  "engines": {
+    "node": "^22 || ^24"
+  },
   "scripts": {
     "all": "node scripts/all.mjs",
     "frontend": "node scripts/all.mjs frontend",

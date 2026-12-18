@@ -5,6 +5,7 @@ const http = require("node:http");
 const net = require("node:net");
 const path = require("node:path");
 const { registerUpdateIpc } = require("./update-check.cjs");
+const { registerSkillsSyncIpc } = require("./skills-sync.cjs");
 
 const API_HOST = "127.0.0.1";
 /**
@@ -693,12 +694,41 @@ if (!gotSingleInstanceLock) {
     }
   });
 
+/**
+ * 打包版啟動時在資料目錄寫入 install.json，供代理技能定位內建 Python、後端與版本。
+ * 檔案只含路徑與版本，不含任何使用者設定或金鑰。
+ */
+function writeInstallManifest() {
+  if (!app.isPackaged) return;
+  try {
+    const dir = resolveDataDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const payload = {
+      version: app.getVersion(),
+      exePath: app.getPath("exe"),
+      apiDir: resolveApiDir() || path.join(process.resourcesPath, "echosub-api"),
+      pythonPath: bundledPythonPath(),
+      updatedAt: new Date().toISOString(),
+    };
+    const target = path.join(dir, "install.json");
+    const tmp = path.join(dir, `install.${process.pid}.tmp`);
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf-8");
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    pushBackendLog(
+      `[EchoSub] 寫入 install.json 失敗：${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
   app.whenReady().then(async () => {
     registerIpcHandlers();
     registerUpdateIpc();
+    registerSkillsSyncIpc();
     // 先決定埠號再開視窗（只等選埠，不等後端啟動完成）
     await ensureBackendRunning();
     await createMainWindow();
+    writeInstallManifest();
   });
 
   app.on("before-quit", () => {

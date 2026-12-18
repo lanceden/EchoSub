@@ -57,9 +57,18 @@ walk(repoRoot);
 try {
   const desktopVersion = readJson("echosub-desktop/package.json").version;
   const extensionVersion = readJson("echosub-extension/manifest.json").version;
-  if (desktopVersion !== extensionVersion) {
+  const agyPluginVersion = readJson("plugins/echosub/plugin.json").version;
+  const claudePluginVersion = readJson("plugins/echosub/.claude-plugin/plugin.json").version;
+  const versions = [
+    ["echosub-desktop/package.json", desktopVersion],
+    ["echosub-extension/manifest.json", extensionVersion],
+    ["plugins/echosub/plugin.json", agyPluginVersion],
+    ["plugins/echosub/.claude-plugin/plugin.json", claudePluginVersion],
+  ];
+  const mismatches = versions.filter(([, ver]) => ver !== desktopVersion);
+  if (mismatches.length > 0) {
     errors.push(
-      `版本不一致：echosub-desktop/package.json=${desktopVersion}、echosub-extension/manifest.json=${extensionVersion}`,
+      `版本不一致：${versions.map(([file, ver]) => `${file}=${ver}`).join("、")}`,
     );
   }
 } catch (error) {

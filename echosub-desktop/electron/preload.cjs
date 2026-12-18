@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld("echosubDesktop", {
   skipUpdateVersion: (version) =>
     ipcRenderer.invoke("update:skipVersion", version),
   checkForUpdate: () => ipcRenderer.invoke("update:check"),
+  getAgentSkillsStatus: () => ipcRenderer.invoke("skills:getStatus"),
+  syncAgentSkill: (targetId) => ipcRenderer.invoke("skills:sync", targetId),
   getPathForFile: (file) => {
     try {
       return webUtils.getPathForFile(file);

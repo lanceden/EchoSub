@@ -60,6 +60,18 @@ class LocalMediaPathRequest(BaseModel):
     quality_mode: QualityMode | None = None
 
 
+class ExtractUrlRequest(BaseModel):
+    url: str
+    source_lang: str | None = None
+    fallback_whisper: bool = True
+    force_whisper: bool = False
+
+
+class ExtractMediaPathRequest(BaseModel):
+    file_path: str
+    source_lang: str | None = None
+
+
 class PlaybackPositionRequest(BaseModel):
     position_ms: int
 
@@ -1607,6 +1619,172 @@ async def translate_srt_stream(
             yield format_bilingual_block(i + 1, entry, zh)
 
     return StreamingResponse(generate(), media_type="text/plain; charset=utf-8")
+
+
+def _serialize_extracted_entries(entries: list[SubtitleEntry]) -> list[dict[str, object]]:
+    return [
+        {
+            "index": idx + 1,
+            "start": entry.start,
+            "end": entry.end,
+            "text": entry.text,
+        }
+        for idx, entry in enumerate(entries)
+    ]
+
+
+@router.post("/extract/url")
+async def extract_url_subtitles(request: Request, body: ExtractUrlRequest):
+    """僅擷取或轉錄網址原文與時間軸（不呼叫翻譯器），供代理直翻路線使用。"""
+    settings = get_settings()
+    transcriber = _get_transcriber(request)
+    src = body.source_lang or settings.source_lang
+    url = body.url.strip()
+    is_youtube = extract_youtube_id(url) is not None
+
+    entries: list[SubtitleEntry] = []
+    detected_lang = src
+    asr_source = False
+    title: str | None = None
+
+    if is_youtube:
+        try:
+            title = await fetch_url_title(url)
+        except Exception:
+            title = None
+
+        if not body.force_whisper:
+            try:
+                _, detected_lang, entries = await fetch_youtube_subtitles(
+                    url, preferred_lang=src
+                )
+            except Exception as exc:
+                if not body.fallback_whisper:
+                    raise HTTPException(
+                        status_code=422, detail=f"擷取字幕失敗：{exc}"
+                    ) from exc
+
+        if not entries:
+            with tempfile.TemporaryDirectory(
+                prefix="echosub_", ignore_cleanup_errors=True
+            ) as tmpdir:
+                try:
+                    audio_path = await download_youtube_audio(url, Path(tmpdir))
+                    detected_lang, entries = await transcriber.transcribe(
+                        audio_path,
+                        language=body.source_lang,
+                    )
+                    asr_source = True
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=500, detail=f"語音轉錄失敗：{exc}"
+                    ) from exc
+    else:
+        try:
+            info = await extract_stream_info(url, preferred_lang=src)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=422, detail=f"解析影片網址失敗：{exc}"
+            ) from exc
+
+        raw_title = info.get("title")
+        if raw_title and not str(raw_title).strip().startswith(("http://", "https://")):
+            title = str(raw_title).strip()
+        else:
+            try:
+                title = await fetch_url_title(url)
+            except Exception:
+                title = None
+
+        headers = info.get("headers") or {}
+        sub_url = info.get("subtitle_url")
+        if sub_url and not body.force_whisper:
+            try:
+                async with httpx.AsyncClient(
+                    follow_redirects=True, timeout=20.0
+                ) as client:
+                    sub_res = await client.get(sub_url, headers=headers)
+                    if sub_res.is_success:
+                        entries = parse_subtitles(sub_res.text)
+                        detected_lang = info.get("subtitle_lang") or src
+            except Exception:
+                entries = []
+
+        if not entries:
+            if not body.fallback_whisper:
+                raise HTTPException(status_code=422, detail="找不到可用字幕")
+            with tempfile.TemporaryDirectory(
+                prefix="echosub_", ignore_cleanup_errors=True
+            ) as tmpdir:
+                try:
+                    audio_path = await download_youtube_audio(url, Path(tmpdir))
+                    detected_lang, entries = await transcriber.transcribe(
+                        audio_path,
+                        language=body.source_lang,
+                    )
+                    asr_source = True
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=500, detail=f"語音轉錄失敗：{exc}"
+                    ) from exc
+
+    if not entries:
+        raise HTTPException(status_code=422, detail="未能取得任何字幕內容")
+
+    return {
+        "title": title or url,
+        "source_lang": detected_lang,
+        "is_asr": asr_source,
+        "count": len(entries),
+        "entries": _serialize_extracted_entries(entries),
+    }
+
+
+@router.post("/extract/media_path")
+async def extract_media_path_subtitles(
+    request: Request, body: ExtractMediaPathRequest
+):
+    """僅對本機影音檔執行 Whisper 轉錄與斷句（不呼叫翻譯器），供代理直翻路線使用。"""
+    transcriber = _get_transcriber(request)
+    media_path = Path(body.file_path).expanduser().resolve()
+    if not media_path.is_file():
+        raise HTTPException(status_code=404, detail=f"找不到本機檔案：{body.file_path}")
+
+    try:
+        detected_lang, entries = await transcriber.transcribe(
+            media_path,
+            language=body.source_lang,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"語音轉錄失敗：{exc}") from exc
+
+    if not entries:
+        raise HTTPException(status_code=422, detail="音檔中沒有辨識到語音內容")
+
+    return {
+        "title": media_path.stem,
+        "source_lang": detected_lang,
+        "is_asr": True,
+        "count": len(entries),
+        "entries": _serialize_extracted_entries(entries),
+    }
+
+
+@router.post("/extract/srt")
+async def extract_srt_subtitles(
+    file: UploadFile = File(...),
+    source_lang: str | None = Query(default=None),
+):
+    """僅解析 SRT / VTT 原文與時間軸（不呼叫翻譯器），供代理直翻路線使用。"""
+    settings = get_settings()
+    entries = await _read_subtitle_file(file)
+    return {
+        "title": Path(file.filename or "subtitles").stem,
+        "source_lang": source_lang or settings.source_lang,
+        "is_asr": False,
+        "count": len(entries),
+        "entries": _serialize_extracted_entries(entries),
+    }
 
 
 @router.get("/ping")

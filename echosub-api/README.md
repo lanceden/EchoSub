@@ -60,6 +60,7 @@ YouTube 抓取失效時，通常需要更新 `yt-dlp`。更新元件的主要套
 - `POST /media/transcribe_path_stream` / `GET /media/local`：桌面端零上傳直連磁碟轉錄與影音串流（支援 `transcode=1` FFmpeg 轉碼）。
 - `POST /media/transcribe_stream`：以 `multipart/form-data` 上傳影音檔（欄位 `file`），先跑 `faster-whisper` 再串流翻譯，回傳格式同上。
 - `POST /translate_srt` / `POST /translate_srt_stream` / `POST /translate_srt_test`：上傳 `.srt` 或 `.vtt`（欄位 `file`），支援 `?source_lang=en&target_lang=zh-TW`。
+- `POST /extract/url`、`POST /extract/media_path`、`POST /extract/srt`：僅擷取或轉錄原文與時間軸（不呼叫翻譯器），回傳 `{ title, source_lang, is_asr, count, entries }`，供代理技能直翻路線使用。
 
 ## 測試
 

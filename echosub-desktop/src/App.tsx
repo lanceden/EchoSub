@@ -59,6 +59,7 @@ import {
   ServerModelStatus,
   useServerModelState,
 } from "@echosub/shared";
+import { AgentSkillsSyncSection } from "./components/AgentSkillsSyncSection";
 import {
   UpdateBanner,
   UpdateNavItem,
@@ -2675,6 +2676,7 @@ export default function App() {
         apiBaseUrl={API_BASE_URL}
         isFirstRun={health?.configured === false}
         onClose={() => setSettingsOpen(false)}
+        extraSections={<AgentSkillsSyncSection />}
         onSaved={(savedHealth: SavedHealthSnapshot) => {
           setHealth((prev) => ({
             ...(prev ?? { online: true }),

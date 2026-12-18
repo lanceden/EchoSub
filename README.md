@@ -165,6 +165,14 @@ LOCAL_MODEL_ID=tencent/HY-MT1.5-1.8B
 
 </details>
 
+## Using in Claude Code, Codex, and Antigravity (Agent Skills)
+
+EchoSub ships a cross-platform plugin under `plugins/echosub/` (`echosub-fast` and `echosub-high`) compatible with **Claude Code**, **Antigravity (AGY)**, and **Codex**:
+
+- **Three translation sources**: use EchoSub's local model, cloud API (OpenAI / Anthropic / Gemini / Ollama), or let the active chat agent translate directly while EchoSub/script locks timestamps and validates cue indices.
+- **One-click install & sync**: open EchoSub Desktop **Settings → AI 代理技能** to install or update skills for Antigravity (`~/.gemini/config/plugins/echosub`), Claude Code (`~/.claude/plugins/echosub`), and Codex (`~/.agents/skills/`).
+- **Without EchoSub**: local `.srt`/`.vtt` files (or local videos with a sibling `.srt`/`.vtt`) can still be translated directly by the agent; note that this bypasses EchoSub's subtitle pipeline, so translation quality depends directly on the agent's output.
+
 ## Testing & Verification
 
 Backend unit & API tests live in `echosub-api/tests/` and run in CI without requiring GPU or model downloads:

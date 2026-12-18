@@ -123,12 +123,12 @@ def test_update_check_local_and_online_cache(tmp_path: Path):
 
     # 1. 零網路本地比對 install.json 版本
     local_msg = echosub_run.check_for_skill_update(
-        install_version="0.12.0",
+        install_version="9.9.0",
         data_dir=data_dir,
         online=False,
     )
     assert local_msg is not None
-    assert "0.12.0" in local_msg
+    assert "9.9.0" in local_msg
 
     # 2. 低頻線上檢查 + 24 小時快取限頻
     hits = {"count": 0}
@@ -136,7 +136,7 @@ def test_update_check_local_and_online_cache(tmp_path: Path):
     class ReleaseHandler(BaseHTTPRequestHandler):
         def do_GET(self):
             hits["count"] += 1
-            body = json.dumps({"tag_name": "v0.13.0"}).encode("utf-8")
+            body = json.dumps({"tag_name": "v9.9.1"}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -154,8 +154,8 @@ def test_update_check_local_and_online_cache(tmp_path: Path):
         msg2 = echosub_run.check_for_skill_update(
             data_dir=data_dir, online=True, releases_api_url=url, now=t0 + 3600
         )
-        assert msg1 is not None and "0.13.0" in msg1
-        assert msg2 is not None and "0.13.0" in msg2
+        assert msg1 is not None and "9.9.1" in msg1
+        assert msg2 is not None and "9.9.1" in msg2
         assert hits["count"] == 1
 
 

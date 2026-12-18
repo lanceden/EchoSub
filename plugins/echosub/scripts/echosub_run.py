@@ -27,7 +27,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-SKILL_VERSION = "0.11.0"
+SKILL_VERSION = "0.12.0"
 RELEASES_URL = "https://github.com/lanceden/EchoSub/releases"
 RELEASES_API_URL = "https://api.github.com/repos/lanceden/EchoSub/releases/latest"
 BACKEND_HOST = "127.0.0.1"

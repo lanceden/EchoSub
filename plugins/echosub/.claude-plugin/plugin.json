@@ -1,6 +1,6 @@
 {
   "name": "echosub",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "透過 EchoSub 或目前代理產生 YouTube、本地影音與 SRT/VTT 的雙語字幕（快速／高品質模式）。",
   "homepage": "https://github.com/lanceden/EchoSub",
   "repository": "https://github.com/lanceden/EchoSub"

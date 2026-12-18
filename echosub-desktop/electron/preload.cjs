@@ -17,6 +17,12 @@ contextBridge.exposeInMainWorld("echosubDesktop", {
   restartBackend: () => ipcRenderer.invoke("backend:restart"),
   openLogFolder: () => ipcRenderer.invoke("shell:openLogFolder"),
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
+  getUpdatePrefs: () => ipcRenderer.invoke("update:getPrefs"),
+  setUpdateCheckEnabled: (enabled) =>
+    ipcRenderer.invoke("update:setEnabled", enabled),
+  skipUpdateVersion: (version) =>
+    ipcRenderer.invoke("update:skipVersion", version),
+  checkForUpdate: () => ipcRenderer.invoke("update:check"),
   getPathForFile: (file) => {
     try {
       return webUtils.getPathForFile(file);

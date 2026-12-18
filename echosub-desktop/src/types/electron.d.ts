@@ -41,6 +41,22 @@ export interface SaveFileDialogOptions {
   filters?: SaveFileFilter[];
 }
 
+export interface UpdatePrefs {
+  /** 啟動時是否自動檢查新版 */
+  enabled: boolean;
+  /** 使用者按「略過此版」的版本號 */
+  skippedVersion: string | null;
+  currentVersion: string;
+}
+
+export interface UpdateCheckResult {
+  status: "available" | "latest" | "error";
+  currentVersion: string;
+  latestVersion?: string;
+  /** GitHub Release 頁面（只提示，不自動下載） */
+  url?: string;
+}
+
 export interface EchoSubDesktopAPI {
   isDesktop: boolean;
   platform: string;
@@ -63,6 +79,10 @@ export interface EchoSubDesktopAPI {
   }>;
   openLogFolder: () => Promise<void>;
   openExternal: (url: string) => Promise<void>;
+  getUpdatePrefs: () => Promise<UpdatePrefs>;
+  setUpdateCheckEnabled: (enabled: boolean) => Promise<void>;
+  skipUpdateVersion: (version: string) => Promise<void>;
+  checkForUpdate: () => Promise<UpdateCheckResult>;
   getPathForFile: (file: File) => string;
   onOpenMediaFile: (callback: (payload: OpenMediaResult) => void) => () => void;
 }

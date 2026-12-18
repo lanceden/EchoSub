@@ -80,7 +80,7 @@ jobs:
             release-assets/EchoSub-Desktop-win-x64-${{ steps.meta.outputs.tag }}.zip
             release-assets/EchoSub-Extension-${{ steps.meta.outputs.tag }}.zip
           body: |
-            > **從 v0.9.0 或更早版本升級**：請同時更新桌面版與瀏覽器擴充套件。桌面版改用 `41736`–`41740` 埠，舊版擴充套件只會尋找 `8000` 埠，無法連線到新版。設定與歷史紀錄會保留。
+            > **升級**：請同時更新桌面版與瀏覽器擴充套件，舊版擴充套件可能找不到新版桌面版的後端。解壓縮後取代舊資料夾即可，設定與歷史紀錄會保留。從本版起，桌面版與擴充套件會在有新版時提示（可在介面中關閉）。
 
             ## 下載與使用說明
 

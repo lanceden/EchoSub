@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
 const path = require("node:path");
+const { registerUpdateIpc } = require("./update-check.cjs");
 
 const API_HOST = "127.0.0.1";
 /**
@@ -694,6 +695,7 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     registerIpcHandlers();
+    registerUpdateIpc();
     // 先決定埠號再開視窗（只等選埠，不等後端啟動完成）
     await ensureBackendRunning();
     await createMainWindow();

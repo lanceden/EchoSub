@@ -59,6 +59,11 @@ import {
   ServerModelStatus,
   useServerModelState,
 } from "@echosub/shared";
+import {
+  UpdateBanner,
+  UpdateNavItem,
+  useUpdateCheck,
+} from "@/components/UpdateNotice";
 import type { OpenMediaResult, SiblingSrtInfo } from "@/types/electron";
 
 const API_BASE_URL =
@@ -154,6 +159,7 @@ function isSrtFileName(name: string): boolean {
 
 export default function App() {
   const desktop = window.echosubDesktop;
+  const update = useUpdateCheck(desktop);
 
   const [sourceTab, setSourceTab] = useState<SourceTab>("youtube");
   const [inputUrl, setInputUrl] = useState(DEMO_VIDEO_URL);
@@ -1827,6 +1833,8 @@ export default function App() {
         </div>
       </header>
 
+      <UpdateBanner update={update} onOpenExternal={desktop?.openExternal} />
+
       {/* Body Row: Collapsible Left Nav Bar + Full-Bleed Main Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left Navigation Sidebar */}
@@ -1962,6 +1970,8 @@ export default function App() {
                   <span>開啟 log 資料夾</span>
                 </button>
               )}
+
+              {desktop?.checkForUpdate && <UpdateNavItem update={update} />}
             </nav>
 
             {/* Recent History List (AGY Projects-style list) */}

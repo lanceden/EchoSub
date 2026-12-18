@@ -12,6 +12,112 @@ let detectedApiBase = null;
 /** @type {Promise<string | null> | null} 進行中的探測，避免多個分頁同時重複掃描 */
 let detecting = null;
 
+/** 新版提示：只查詢 GitHub 最新正式版並提示，不自動下載。 */
+const RELEASES_REPO = "lanceden/EchoSub";
+const LATEST_API = `https://api.github.com/repos/${RELEASES_REPO}/releases/latest`;
+const RELEASE_PAGE_PREFIX = `https://github.com/${RELEASES_REPO}/`;
+const UPDATE_CACHE_MS = 24 * 60 * 60 * 1000;
+const UPDATE_RETRY_MS = 60 * 60 * 1000;
+const UPDATE_TIMEOUT_MS = 8000;
+
+/** 解析 SemVer（只取比較需要的部分）；無法解析時回傳 null。 */
+function parseVersion(text) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(
+    String(text ?? "").trim(),
+  );
+  if (!m) return null;
+  return {
+    core: [Number(m[1]), Number(m[2]), Number(m[3])],
+    pre: m[4] ? m[4].split(".") : [],
+  };
+}
+
+/** a 較新回傳正數，相同回傳 0，a 較舊回傳負數。 */
+function compareVersions(a, b) {
+  for (let i = 0; i < 3; i += 1) {
+    if (a.core[i] !== b.core[i]) return a.core[i] - b.core[i];
+  }
+  if (a.pre.length === 0 || b.pre.length === 0) {
+    return b.pre.length - a.pre.length;
+  }
+  const len = Math.max(a.pre.length, b.pre.length);
+  for (let i = 0; i < len; i += 1) {
+    const x = a.pre[i];
+    const y = b.pre[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const xNum = /^\d+$/.test(x);
+    const yNum = /^\d+$/.test(y);
+    if (xNum && yNum) {
+      if (Number(x) !== Number(y)) return Number(x) - Number(y);
+    } else if (xNum !== yNum) {
+      return xNum ? -1 : 1;
+    } else if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * 回傳新版提示所需的資訊。結果快取 24 小時；`force`（使用者手動按「檢查更新」）略過快取。
+ * 自動檢查關閉時，除非 `force`，否則完全不連線。
+ */
+async function getUpdateInfo(force) {
+  const currentVersion = chrome.runtime.getManifest().version;
+  const stored = await chrome.storage.local.get({
+    updateAutoCheck: true,
+    updateSkipped: "",
+    updateCache: null,
+  });
+  const enabled = stored.updateAutoCheck !== false;
+  const base = { enabled, currentVersion, skipped: stored.updateSkipped };
+  if (!enabled && !force) return { ...base, status: "off" };
+
+  let cache = stored.updateCache;
+  const now = Date.now();
+  const fresh = cache?.latestVersion && now - cache.checkedAt < UPDATE_CACHE_MS;
+  const backingOff = cache?.failedAt && now - cache.failedAt < UPDATE_RETRY_MS;
+  if (force || (!fresh && !backingOff)) {
+    try {
+      const res = await fetch(LATEST_API, {
+        headers: { Accept: "application/vnd.github+json" },
+        cache: "no-store",
+        signal: AbortSignal.timeout(UPDATE_TIMEOUT_MS),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const release = await res.json();
+      if (!parseVersion(release?.tag_name)) throw new Error("bad tag");
+      const url =
+        typeof release.html_url === "string" &&
+        release.html_url.startsWith(RELEASE_PAGE_PREFIX)
+          ? release.html_url
+          : `${RELEASE_PAGE_PREFIX}releases/latest`;
+      cache = {
+        checkedAt: now,
+        latestVersion: String(release.tag_name).replace(/^v/, ""),
+        url,
+      };
+      await chrome.storage.local.set({ updateCache: cache });
+    } catch {
+      await chrome.storage.local.set({
+        updateCache: { ...(cache ?? {}), failedAt: now },
+      });
+      if (!cache?.latestVersion) return { ...base, status: "error" };
+    }
+  }
+
+  const current = parseVersion(currentVersion);
+  const latest = parseVersion(cache?.latestVersion);
+  if (!current || !latest) return { ...base, status: "error" };
+  return {
+    ...base,
+    status: compareVersions(latest, current) > 0 ? "available" : "latest",
+    latestVersion: cache.latestVersion,
+    url: cache.url,
+  };
+}
+
 /** @type {Map<number, { jobId: string | null, apiBase: string | null, status: string, message: string, total: number | null, cues: Array<any>, controller: AbortController | null }>} */
 const tabJobs = new Map();
 
@@ -298,6 +404,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       })
       .catch(() => sendResponse({ online: false }));
+    return true;
+  }
+
+  if (msg.type === "GET_UPDATE") {
+    getUpdateInfo(Boolean(msg.force))
+      .then(sendResponse)
+      .catch(() => sendResponse({ status: "error" }));
+    return true;
+  }
+
+  if (msg.type === "SKIP_UPDATE" && typeof msg.version === "string") {
+    chrome.storage.local
+      .set({ updateSkipped: msg.version })
+      .then(() => sendResponse({ ok: true }));
     return true;
   }
 

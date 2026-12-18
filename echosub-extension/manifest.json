@@ -15,7 +15,8 @@
     "http://127.0.0.1:41739/*",
     "http://127.0.0.1:41740/*",
     "http://127.0.0.1:8000/*",
-    "http://localhost:8000/*"
+    "http://localhost:8000/*",
+    "https://api.github.com/*"
   ],
   "background": {
     "service_worker": "background.js"

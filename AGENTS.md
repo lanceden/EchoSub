@@ -15,6 +15,7 @@ EchoSub 是本機執行的雙語字幕工具：輸入 YouTube 網址或本地影
 | `echosub-desktop/` | Electron 35 + Vite 7 + React 19 + Tailwind 4 | workspace 成員。桌面版（主力產品），自動在背景啟動／回收 `echosub-api` |
 | `echosub-ui/` | Next.js 16 + React 19 + Tailwind 4 | workspace 成員。網頁版播放器（無後端時有 Demo 模式） |
 | `echosub-extension/` | Chrome / Edge Manifest V3，純 JS | 免建置的瀏覽器擴充套件（**不在** pnpm workspace），自動尋找本機後端（`41736`–`41740`、`8000`） |
+| `plugins/echosub/` | Markdown + Python 標準庫 | 免建置的跨平台代理技能包（**不在** pnpm workspace），提供 `echosub-fast` / `echosub-high`，同時相容 Antigravity、Claude Code 與 Codex |
 | `scripts/` | Node | `all.mjs`（`pnpm all` 同時啟動前後端）、`build-python-runtime.mjs`（組裝內建 Python）、`lock-python.mjs`（產生 Python 鎖定檔）、`smoke-desktop.mjs`（打包驗證）、`repo-hygiene.mjs`、`verify-api.mjs` |
 | `docs/` | Markdown / 圖片 | 操作手冊、截圖與設計規格（`docs/superpowers/specs/`） |
 
@@ -89,7 +90,7 @@ pnpm verify                                    # hygiene + shared + desktop + ui
 - **專案記憶（Memory Protocol）**：開啟新任務或新對話時，優先讀取 `.agents/memory/`；完成階段性開發或修改重要架構後，主動更新 `.agents/memory/active-context.md`（若有新踩坑經驗則追加至 `.agents/memory/lessons-learned.md`），詳見 [.agents/rules/memory-protocol.md](./.agents/rules/memory-protocol.md)。
 - **語言**：UI 文字、註解、文件、使用者訊息一律使用**繁體中文（台灣用語）**；程式識別字使用英文。
 - **Commit 訊息**：Conventional Commits 英文格式，例如 `fix(api): ...`、`feat(ui): ...`、`fix(player): ...`。
-- **版本號**：發版時需同步更新 `echosub-desktop/package.json` 與 `echosub-extension/manifest.json` 的 `version`；推送 `v*` tag 會觸發 `.github/workflows/release.yml` 打包 Windows 免安裝版與擴充套件 zip。
+- **版本號**：發版時需同步更新 `echosub-desktop/package.json`、`echosub-extension/manifest.json`、`plugins/echosub/plugin.json`、`plugins/echosub/.claude-plugin/plugin.json` 與 `plugins/echosub/scripts/echosub_run.py`（`SKILL_VERSION`）的版本號；推送 `v*` tag 會觸發 `.github/workflows/release.yml` 打包 Windows 免安裝版與擴充套件 zip。
 - **文件同步**：新增或變更 API 端點、環境變數或使用者可見功能時，同步更新 `README.md`、`echosub-api/README.md`、`echosub-api/.env.example` 與 `docs/USER_GUIDE.md`（介面內的「操作手冊」會連到該檔）。
 - **測試**：後端新功能請在 `echosub-api/tests/` 補測試；測試不得依賴下載模型權重或網路（`requirements-dev.txt` 不含 torch / whisper，需以 mock 或替身處理）。
 

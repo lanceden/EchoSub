@@ -10,6 +10,7 @@ import {
   HelpCircle,
   Puzzle,
   Sparkles,
+  Terminal,
   X,
 } from "lucide-react";
 
@@ -30,6 +31,7 @@ type ManualSectionId =
   | "player"
   | "history"
   | "extension"
+  | "agent-skills"
   | "faq";
 
 const SECTIONS: {
@@ -43,6 +45,7 @@ const SECTIONS: {
   { id: "player", label: "播放器與字幕", icon: BookOpen },
   { id: "history", label: "歷史紀錄與續譯", icon: History },
   { id: "extension", label: "瀏覽器擴充套件", icon: Puzzle },
+  { id: "agent-skills", label: "AI 代理技能", icon: Terminal },
   { id: "faq", label: "常見問題", icon: HelpCircle },
 ];
 
@@ -331,6 +334,55 @@ export default function ManualModal({
                     保持本機 EchoSub 後端運行，在影片頁面點擴充套件圖示 →「開始抓字幕並翻譯」即可。
                   </li>
                 </ol>
+              </>
+            )}
+
+            {activeSection === "agent-skills" && (
+              <>
+                <h3 className="text-base font-semibold text-white">
+                  AI 代理技能（Claude Code / Antigravity / Codex）
+                </h3>
+                <p>
+                  如果你平常在 <strong>Claude Code</strong>、<strong>Antigravity（AGY）</strong>或{" "}
+                  <strong>Codex</strong> 裡工作，不必手動開啟 EchoSub 視窗，也能直接在對話中說「幫我翻譯這支影片」取得雙語 SRT。
+                </p>
+                <div className="space-y-2.5">
+                  <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-1.5">
+                    <h4 className="font-semibold text-white">可用技能</h4>
+                    <ul className="list-disc space-y-1 pl-5">
+                      <li>
+                        <code className="text-teal-300">echosub-fast</code>：快速模式，求快，適合日常影片或未特別指定模式時使用。
+                      </li>
+                      <li>
+                        <code className="text-teal-300">echosub-high</code>：高品質模式，自動整理專有名詞術語表、語音辨識來源校正人名，並批次翻譯維持前後文一致。
+                      </li>
+                    </ul>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-1.5">
+                    <h4 className="font-semibold text-white">安裝與更新</h4>
+                    <p>
+                      {isDesktop ? (
+                        <>
+                          打開頂部「<strong>設定</strong>」→「<strong>AI 代理技能</strong>」，即可對{" "}
+                          <strong>Antigravity</strong>、<strong>Claude Code</strong> 與{" "}
+                          <strong>Codex</strong> 一鍵安裝或同步更新至最新版。
+                        </>
+                      ) : (
+                        <>
+                          下載 EchoSub 桌面版後，在「<strong>設定</strong>」→「<strong>AI 代理技能</strong>」即可一鍵安裝或同步更新；也可從專案的{" "}
+                          <code className="text-teal-300">plugins/echosub/</code> 手動載入。
+                        </>
+                      )}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-zinc-900/60 p-3.5 space-y-1.5">
+                    <h4 className="font-semibold text-white">三種翻譯來源</h4>
+                    <p>
+                      可自由使用 EchoSub 設定好的<strong>本地模型</strong>、<strong>雲端 API</strong>，或直接請<strong>目前對話中的代理</strong>翻譯（時間軸由腳本鎖定並驗證索引，不會錯位）。未安裝 EchoSub 時，本機{" "}
+                      <code className="text-teal-300">.srt</code>／<code className="text-teal-300">.vtt</code>（或影片同名字幕檔）也可由代理直接翻譯，成品依代理表現而定。
+                    </p>
+                  </div>
+                </div>
               </>
             )}
 

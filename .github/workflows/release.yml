@@ -91,3 +91,5 @@ jobs:
               4. 完整說明請參考內建「操作手冊」按鈕或 [操作手冊（docs/USER_GUIDE.md）](https://github.com/lanceden/EchoSub/blob/main/docs/USER_GUIDE.md)。
             - **`EchoSub-Extension-${{ steps.meta.outputs.tag }}.zip`**（Chrome / Edge 擴充套件）：
               1. 解壓縮後打開 `chrome://extensions/`（或 `edge://extensions/`），開啟「開發人員模式」→「載入未封裝項目」選擇解壓後的資料夾。
+            - **AI 代理技能（`echosub-fast` / `echosub-high`，相容 Claude Code / Antigravity / Codex）**：
+              1. 隨附於桌面版內，打開桌面版「**設定**」→「**AI 代理技能**」即可一鍵安裝或同步更新至最新版。

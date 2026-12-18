@@ -204,6 +204,14 @@ python -m pip install -r requirements-dev.txt
 pytest
 ```
 
+## 在 Claude Code／Codex／Antigravity 使用（代理技能）
+
+本專案於 `plugins/echosub/` 提供同時相容 **Claude Code、Antigravity（AGY）與 Codex** 的雙語字幕技能（`echosub-fast` 快速模式、`echosub-high` 高品質模式）：
+
+- **三種翻譯來源**：可自由選用 EchoSub 本地模型、EchoSub 雲端 API（OpenAI / Anthropic / Gemini / Ollama），或直接由目前對話代理翻譯（時間軸與索引驗證仍由腳本鎖定，防止錯位）。
+- **一鍵安裝與更新**：開啟 EchoSub 桌面版「**設定** → **AI 代理技能**」，即可一鍵安裝或同步更新至 Antigravity、Claude Code 與 Codex；技能腳本也會透過 `install.json` 與每 24 小時最多一次的低頻檢查提醒新版。
+- **未安裝 EchoSub 時**：若提供 `.srt`／`.vtt` 字幕檔（或本地影片旁已有同名字幕檔），仍可由代理直接翻譯；此模式未經 EchoSub 管線，翻譯成品依目前代理的表現而定。
+
 ## 授權
 
 本專案採用 [Apache License 2.0](./LICENSE) 授權。

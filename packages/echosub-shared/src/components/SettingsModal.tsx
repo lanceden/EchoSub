@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   Cloud,
@@ -69,6 +69,7 @@ interface SettingsModalProps {
   isFirstRun: boolean;
   onClose: () => void;
   onSaved: (health: SavedHealthSnapshot) => void;
+  extraSections?: ReactNode;
 }
 
 const LOCAL_MODEL_PRESETS = [
@@ -295,6 +296,7 @@ function SettingsModalContent({
   isFirstRun,
   onClose,
   onSaved,
+  extraSections,
 }: SettingsModalProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -1270,6 +1272,8 @@ function SettingsModalContent({
                   僅在使用 OpenAI / Claude / Gemini / Ollama 等通用模型時觸發；本地翻譯模型不會自動生成。
                 </p>
               </div>
+
+              {extraSections}
 
               {error && (
                 <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">

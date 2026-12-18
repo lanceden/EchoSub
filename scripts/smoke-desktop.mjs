@@ -69,6 +69,11 @@ for name in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140
     "sys.exit(subprocess.run(cmd, stdout=subprocess.DEVNULL).returncode)",
   ].join("\n")], { env });
   check(["THIRD_PARTY_NOTICES.md", "licenses/GPL-3.0.txt"].every((file) => existsSync(path.join(appDir, "resources", file))), "附有第三方授權聲明與 GPL 全文");
+  check(
+    ["skills/echosub/plugin.json", "skills/echosub/.claude-plugin/plugin.json", "skills/echosub/scripts/echosub_run.py"].every((file) => existsSync(path.join(appDir, "resources", file)))
+    && !existsSync(path.join(appDir, "resources", "skills", "echosub", "tests")),
+    "附有代理技能包（且不含 tests 目錄）",
+  );
   check(ffmpeg.status === 0, "內附 ffmpeg 能轉碼成 H.264 + AAC");
 
   const pip = spawnSync(path.join(appDir, "resources", "python", "python.exe"), ["-s", "-m", "pip", "--version"], { env });
@@ -86,6 +91,10 @@ for name in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140
   check(Array.isArray((await getJson("/jobs?limit=1")).jobs), "資料庫可讀取");
   check((await getJson("/components")).supported === true, "可在設定頁安裝選用元件");
   check((await getJson("/settings")).local_model_available === false, "使用的是內建 Python，不是系統 Python");
+  const installFile = path.join(dataDir, "install.json");
+  check(existsSync(installFile), "打包版已於資料目錄寫入 install.json");
+  const installMeta = JSON.parse(readFileSync(installFile, "utf8"));
+  check(Boolean(installMeta.version && installMeta.exePath && installMeta.apiDir && installMeta.pythonPath), "install.json 欄位完整");
 } catch (error) {
   failed = true;
   console.error(`✗ ${error.message}`);

@@ -1,0 +1,13 @@
+{
+  "name": "echosub",
+  "displayName": "EchoSub 雙語字幕",
+  "description": "在對話中直接透過 EchoSub 或目前代理產生影片與字幕檔的雙語 SRT（支援本地模型、雲端 API、代理直翻，提供快速與高品質兩種模式）。",
+  "version": "0.11.0",
+  "homepage": "https://github.com/lanceden/EchoSub",
+  "repository": "https://github.com/lanceden/EchoSub",
+  "suggestedPrompts": [
+    "幫我快速翻譯這支 YouTube 影片的雙語字幕",
+    "用高品質模式幫這支本地影片產生雙語 SRT",
+    "請你直接幫我把這份字幕檔翻成繁體中文雙語 SRT"
+  ]
+}

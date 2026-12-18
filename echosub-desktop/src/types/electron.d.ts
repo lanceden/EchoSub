@@ -57,6 +57,29 @@ export interface UpdateCheckResult {
   url?: string;
 }
 
+export interface AgentSkillTargetStatus {
+  id: "antigravity" | "claude" | "codex";
+  label: string;
+  targetPath: string;
+  installed: boolean;
+  installedVersion: string | null;
+  outdated: boolean;
+}
+
+export interface AgentSkillsStatusResult {
+  available: boolean;
+  bundledVersion: string;
+  targets: AgentSkillTargetStatus[];
+}
+
+export interface AgentSkillSyncResult {
+  ok: boolean;
+  targetId: string;
+  version?: string;
+  targetPath?: string;
+  error?: string;
+}
+
 export interface EchoSubDesktopAPI {
   isDesktop: boolean;
   platform: string;
@@ -83,6 +106,10 @@ export interface EchoSubDesktopAPI {
   setUpdateCheckEnabled: (enabled: boolean) => Promise<void>;
   skipUpdateVersion: (version: string) => Promise<void>;
   checkForUpdate: () => Promise<UpdateCheckResult>;
+  getAgentSkillsStatus: () => Promise<AgentSkillsStatusResult>;
+  syncAgentSkill: (
+    targetId: AgentSkillTargetStatus["id"],
+  ) => Promise<AgentSkillSyncResult>;
   getPathForFile: (file: File) => string;
   onOpenMediaFile: (callback: (payload: OpenMediaResult) => void) => () => void;
 }

@@ -82,6 +82,16 @@
       {
         "from": "../licenses",
         "to": "licenses"
+      },
+      {
+        "from": "../plugins/echosub",
+        "to": "skills/echosub",
+        "filter": [
+          "**/*",
+          "!tests/**",
+          "!**/__pycache__/**",
+          "!.pytest_cache/**"
+        ]
       }
     ],
     "win": {

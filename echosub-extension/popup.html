@@ -19,6 +19,24 @@
     </header>
 
     <main class="body">
+      <div id="update-banner" class="update-banner hidden">
+        <div id="update-text" class="update-text"></div>
+        <div class="update-actions">
+          <a
+            id="update-link"
+            class="update-link"
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            前往下載 ↗
+          </a>
+          <button id="update-skip" type="button" class="update-skip">
+            略過此版
+          </button>
+        </div>
+      </div>
+
       <div class="card">
         <div class="label">目前頁面</div>
         <div id="page-url" class="url-text">讀取中...</div>
@@ -73,6 +91,20 @@
         >
           操作手冊（GitHub）↗
         </a>
+
+        <div class="update-row">
+          <label
+            class="update-auto"
+            title="只在開啟此視窗時、每天最多一次連線到 GitHub 查詢最新版本，不會傳送個人資料"
+          >
+            <input id="update-auto" type="checkbox" checked />
+            自動檢查更新
+          </label>
+          <button id="update-check" type="button" class="update-check">
+            檢查更新
+          </button>
+        </div>
+        <div id="update-status" class="update-status"></div>
       </div>
     </main>
 

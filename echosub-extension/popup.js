@@ -18,6 +18,16 @@ const downloadBtn = document.getElementById("download-btn");
 const apiInput = document.getElementById("api-input");
 const modeButtons = Array.from(document.querySelectorAll("#mode-group .seg-btn"));
 const sizeButtons = Array.from(document.querySelectorAll("#size-group .seg-btn"));
+const updateBanner = document.getElementById("update-banner");
+const updateText = document.getElementById("update-text");
+const updateLink = document.getElementById("update-link");
+const updateSkip = document.getElementById("update-skip");
+const updateAuto = document.getElementById("update-auto");
+const updateCheck = document.getElementById("update-check");
+const updateStatus = document.getElementById("update-status");
+
+/** 目前橫幅對應的新版號，供「略過此版」使用。 */
+let shownUpdateVersion = "";
 
 function formatSrtTime(ms) {
   const clamped = Math.max(0, Math.round(ms));
@@ -69,6 +79,35 @@ function renderHealth(data) {
   }
 }
 
+/**
+ * 顯示新版提示。`manual` 為使用者按下「檢查更新」：忽略「略過此版」，並回報檢查結果。
+ */
+function renderUpdate(info, manual) {
+  updateStatus.textContent = "";
+  const skipped = !manual && info?.latestVersion === info?.skipped;
+  if (info?.status === "available" && !skipped) {
+    shownUpdateVersion = info.latestVersion;
+    updateText.textContent = `EchoSub ${info.latestVersion} 已發佈（目前 ${info.currentVersion}）。桌面版與擴充套件請一起更新。`;
+    updateLink.href = info.url;
+    updateBanner.classList.remove("hidden");
+    return;
+  }
+  updateBanner.classList.add("hidden");
+  if (!manual) return;
+  if (info?.status === "latest") {
+    updateStatus.textContent = `已是最新版本（v${info.currentVersion}）`;
+  } else {
+    updateStatus.textContent = "無法連線到 GitHub，請稍後再試";
+  }
+}
+
+function checkUpdate(manual) {
+  chrome.runtime.sendMessage({ type: "GET_UPDATE", force: manual }, (info) => {
+    if (chrome.runtime.lastError) return;
+    renderUpdate(info, manual);
+  });
+}
+
 async function init() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   activeTabId = tab?.id ?? null;
@@ -91,6 +130,10 @@ async function init() {
   );
 
   chrome.runtime.sendMessage({ type: "GET_HEALTH" }, renderHealth);
+
+  const updatePrefs = await chrome.storage.local.get({ updateAutoCheck: true });
+  updateAuto.checked = updatePrefs.updateAutoCheck !== false;
+  checkUpdate(false);
 
   if (activeTabId !== null) {
     chrome.runtime.sendMessage(
@@ -141,6 +184,22 @@ apiInput.addEventListener("change", async () => {
   apiInput.value = val;
   await chrome.storage.local.set({ apiBase: val });
   chrome.runtime.sendMessage({ type: "GET_HEALTH" }, renderHealth);
+});
+
+updateAuto.addEventListener("change", async () => {
+  await chrome.storage.local.set({ updateAutoCheck: updateAuto.checked });
+  if (updateAuto.checked) {
+    checkUpdate(false);
+  } else {
+    updateBanner.classList.add("hidden");
+  }
+});
+
+updateCheck.addEventListener("click", () => checkUpdate(true));
+
+updateSkip.addEventListener("click", () => {
+  chrome.runtime.sendMessage({ type: "SKIP_UPDATE", version: shownUpdateVersion });
+  updateBanner.classList.add("hidden");
 });
 
 downloadBtn.addEventListener("click", () => {

@@ -161,6 +161,37 @@ def _build_subtitle_prompt(
     )
 
 
+FATAL_HTTP_STATUS_CODES: frozenset[int] = frozenset({401, 403, 404, 409, 410})
+MAX_CONSECUTIVE_TRANSLATION_FAILURES = 3
+_ERROR_TRANSLATION_PREFIX = "[翻譯錯誤："
+
+
+class TranslationFatalError(RuntimeError):
+    """翻譯後端發生無法靠重試恢復的錯誤（如認證失敗、模型不可用、連續失敗熔斷），須立即中止任務。"""
+
+
+def _extract_http_status(exc: Exception) -> int | None:
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status
+    response = getattr(exc, "response", None)
+    resp_status = getattr(response, "status_code", None)
+    if isinstance(resp_status, int):
+        return resp_status
+    return None
+
+
+def is_fatal_translate_error(exc: Exception) -> bool:
+    if isinstance(exc, TranslationFatalError):
+        return True
+    status = _extract_http_status(exc)
+    return status in FATAL_HTTP_STATUS_CODES
+
+
+def is_error_translation(text: str) -> bool:
+    return text.startswith(_ERROR_TRANSLATION_PREFIX)
+
+
 def describe_translate_error(exc: Exception) -> str:
     """把翻譯例外整理成一行簡短原因（HTTP 狀態碼與 API 回傳訊息），供字幕與 log 顯示。"""
     response = getattr(exc, "response", None)
@@ -260,6 +291,7 @@ class TranslatorBackend(ABC):
         next_text: str | None = None,
         glossary: list[dict[str, str]] | None = None,
         instruction: str | None = None,
+        raise_on_fatal: bool = False,
     ) -> str:
         if not text.strip():
             return ""
@@ -284,6 +316,10 @@ class TranslatorBackend(ABC):
                 logger.warning("模型回傳空白譯文（第 %d 次），重試: %s", attempt + 1, text[:80])
             return f"[翻譯錯誤：模型回傳空白] {text}"
         except Exception as exc:
+            if raise_on_fatal and is_fatal_translate_error(exc):
+                raise TranslationFatalError(
+                    f"翻譯服務錯誤（{describe_translate_error(exc)}），已中止任務"
+                ) from exc
             logger.exception("翻譯失敗: %s", text[:80])
             return f"[翻譯錯誤：{describe_translate_error(exc)}] {text}"
 

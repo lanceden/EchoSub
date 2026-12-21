@@ -32,7 +32,12 @@ from services.batch_translator import (
 from services.media_tools import find_ffmpeg
 from services.summarizer import SummaryGenerationError, generate_job_summary
 from services.transcriber import WhisperTranscriber
-from services.translator import TranslatorBackend
+from services.translator import (
+    MAX_CONSECUTIVE_TRANSLATION_FAILURES,
+    TranslationFatalError,
+    TranslatorBackend,
+    is_error_translation,
+)
 from services.youtube import (
     download_youtube_audio,
     extract_stream_info,
@@ -311,6 +316,7 @@ async def _run_translation_into_job(
         total=total,
     )
 
+    pending_errors: list[dict] = []
     for i in range(start_index, total):
         entry = entries[i]
         prev_text, next_text = _neighbor_context(entries, i, context_window)
@@ -322,19 +328,32 @@ async def _run_translation_into_job(
             prev_text=prev_text,
             next_text=next_text,
             glossary=glossary,
+            raise_on_fatal=True,
         )
-        await job.add_cue(
-            {
-                "index": i + 1,
-                "total": total,
-                "start_ms": int(round(timestamp_to_seconds(entry.start) * 1000)),
-                "end_ms": int(round(timestamp_to_seconds(entry.end) * 1000)),
-                "start": entry.start,
-                "end": entry.end,
-                "zh": zh,
-                "en": entry.text,
-            }
-        )
+        cue = {
+            "index": i + 1,
+            "total": total,
+            "start_ms": int(round(timestamp_to_seconds(entry.start) * 1000)),
+            "end_ms": int(round(timestamp_to_seconds(entry.end) * 1000)),
+            "start": entry.start,
+            "end": entry.end,
+            "zh": zh,
+            "en": entry.text,
+        }
+        if is_error_translation(zh):
+            pending_errors.append(cue)
+            if len(pending_errors) >= MAX_CONSECUTIVE_TRANSLATION_FAILURES:
+                raise TranslationFatalError(
+                    f"連續 {len(pending_errors)} 句翻譯失敗，已中止任務：{zh}"
+                )
+            continue
+        for err_cue in pending_errors:
+            await job.add_cue(err_cue)
+        pending_errors.clear()
+        await job.add_cue(cue)
+
+    for err_cue in pending_errors:
+        await job.add_cue(err_cue)
 
 
 @router.get("/jobs")

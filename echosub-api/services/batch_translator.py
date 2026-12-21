@@ -11,10 +11,15 @@ from typing import Literal
 
 from services.srt import SubtitleEntry, timestamp_to_seconds
 from services.translator import (
+    MAX_CONSECUTIVE_TRANSLATION_FAILURES,
+    TranslationFatalError,
     TranslatorBackend,
     _is_hymt_model,
     _lang_label,
     _match_glossary,
+    describe_translate_error,
+    is_error_translation,
+    is_fatal_translate_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -211,7 +216,11 @@ async def extract_auto_glossary(
         if extracted:
             logger.info("自動抽取 %d 筆專有名詞詞條", len(extracted))
         return _merge_glossaries(existing_glossary, extracted)
-    except Exception:
+    except Exception as exc:
+        if is_fatal_translate_error(exc):
+            raise TranslationFatalError(
+                f"翻譯服務錯誤（{describe_translate_error(exc)}），已中止任務"
+            ) from exc
         logger.warning("自動抽取術語表失敗，略過並繼續翻譯", exc_info=True)
         return list(existing_glossary or [])
 
@@ -577,7 +586,11 @@ async def translate_batch(
             glossary=glossary,
             continuations=continuations,
         )
-    except Exception:
+    except Exception as exc:
+        if is_fatal_translate_error(exc):
+            raise TranslationFatalError(
+                f"翻譯服務錯誤（{describe_translate_error(exc)}），已中止任務"
+            ) from exc
         logger.warning(
             "批次翻譯失敗（%d–%d），改以拆批或單句模式重試",
             batch_start + 1,
@@ -622,7 +635,8 @@ async def translate_batch(
         )
         return first_half + second_half
 
-    # 針對缺漏句逐句補翻
+    # 針對缺漏句逐句補翻；遇致命錯誤或連續失敗達上限時立即中止，避免狂打失效端點
+    consecutive_failures = 0
     for local_idx in missing:
         global_idx = batch_start + local_idx
         prev_text = (
@@ -635,13 +649,23 @@ async def translate_batch(
             if context_window > 0 and global_idx + 1 < len(entries)
             else None
         )
-        results[local_idx] = await translator.safe_translate(
+        res = await translator.safe_translate(
             slice_entries[local_idx].text,
             source_lang=source_lang,
             target_lang=target_lang,
             prev_text=prev_text,
             next_text=next_text,
             glossary=glossary,
+            raise_on_fatal=True,
         )
+        results[local_idx] = res
+        if is_error_translation(res):
+            consecutive_failures += 1
+            if consecutive_failures >= MAX_CONSECUTIVE_TRANSLATION_FAILURES:
+                raise TranslationFatalError(
+                    f"連續 {consecutive_failures} 句翻譯失敗，已中止任務：{res}"
+                )
+        else:
+            consecutive_failures = 0
 
     return [results[i] for i in range(count)]

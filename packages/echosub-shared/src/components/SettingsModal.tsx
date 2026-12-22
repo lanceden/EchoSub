@@ -517,6 +517,12 @@ function SettingsModalContent({
         }));
       }
     } catch (err) {
+      // 查詢失敗時保留模型名稱清單，但清除過期的載入狀態與記憶體資訊，避免誤顯示「已載入」
+      setProviderModels((prev) => ({
+        ...prev,
+        [target]: prev[target].map(({ id, label }) => ({ id, label })),
+      }));
+      if (target === "openai") setOpenaiMemory(null);
       setModelsError((prev) => ({
         ...prev,
         [target]: err instanceof Error ? err.message : "查詢模型清單失敗",
